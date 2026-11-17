@@ -7,6 +7,7 @@ the treasury was debited on the config value.
 
 import dataclasses
 from types import SimpleNamespace
+from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
@@ -102,6 +103,8 @@ def test_generate_new_furnace_stores_equity_share():
     )
 
     assert furnace_group.equity_share == 0.3
+    assert furnace_group.commissioning_year == 2029
+    assert furnace_group.last_renovation_date == date(2029, 1, 1)
 
 
 def make_site_plant(parent_gem_id: str):

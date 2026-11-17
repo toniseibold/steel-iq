@@ -6,6 +6,7 @@ import csv
 import json
 import pickle
 from collections import defaultdict
+from datetime import date
 from typing import Any, cast
 from pathlib import Path
 import os
@@ -1087,6 +1088,13 @@ class DataCollector:
                 if not self.is_reported_this_year(fg) or fg.technology.product.lower() not in iron_steel_products:
                     continue
 
+                # A geospatial business opportunity has no meaningful
+                # commissioning year while it is merely "considered". Once it
+                # is operating, its scheduled lifetime start is authoritative.
+                if getattr(fg, "commissioning_year", None) is None and fg.lifetime.start <= year:
+                    fg.commissioning_year = int(fg.lifetime.start)
+                    fg.last_renovation_date = date(fg.commissioning_year, 1, 1)
+
                 production = self.production_this_year(fg)
                 capacity = self.allocated_capacity(fg)
                 bill_of_materials = fg.bill_of_materials
@@ -1099,11 +1107,24 @@ class DataCollector:
                 has_materials = materials is not None
                 record: dict[str, Any] = {
                     "furnace_group_id": fg.furnace_group_id,
+                    "status": fg.status,
                     "technology": fg.technology.name,
                     "chosen_reductant": fg.chosen_reductant,
                     "production": production,
                     "capacity": capacity,
                     "product": fg.technology.product,
+                    "commissioning_year": getattr(fg, "commissioning_year", None),
+                    "plant_age_years": (
+                        int(year) - fg.commissioning_year
+                        if getattr(fg, "commissioning_year", None) is not None
+                        else None
+                    ),
+                    "last_retrofit_year": (
+                        fg.last_renovation_date.year if fg.last_renovation_date is not None else None
+                    ),
+                    "years_since_last_retrofit": (
+                        int(year) - fg.last_renovation_date.year if fg.last_renovation_date is not None else None
+                    ),
                     "unit_fopex": fg.unit_fopex,
                     "unit_debt_repayment": fg.unit_current_debt_repayment,
                     "unit_production_cost": fg.unit_production_cost,
@@ -1202,11 +1223,24 @@ class DataCollector:
                 else:
                     record = {
                         "furnace_group_id": fg.furnace_group_id,
+                        "status": fg.status,
                         "technology": fg.technology.name,
                         "chosen_reductant": fg.chosen_reductant,
                         "production": production,
                         "capacity": capacity,
                         "product": fg.technology.product,
+                        "commissioning_year": getattr(fg, "commissioning_year", None),
+                        "plant_age_years": (
+                            int(year) - fg.commissioning_year
+                            if getattr(fg, "commissioning_year", None) is not None
+                            else None
+                        ),
+                        "last_retrofit_year": (
+                            fg.last_renovation_date.year if fg.last_renovation_date is not None else None
+                        ),
+                        "years_since_last_retrofit": (
+                            int(year) - fg.last_renovation_date.year if fg.last_renovation_date is not None else None
+                        ),
                         "bill_of_materials": None,
                         "materials": None,
                         "energy": None,
@@ -1248,6 +1282,8 @@ class DataCollector:
                 "plant_group_id": plant_group_id,
                 "location": p.location.iso3,
                 "geo_key": p.location.geo_key,
+                "latitude": p.location.lat,
+                "longitude": p.location.lon,
                 "plant_profit_and_loss": sum(fg.historic_balance for fg in p.furnace_groups),
                 "plant_group_balance": plant_group_balance,
             }

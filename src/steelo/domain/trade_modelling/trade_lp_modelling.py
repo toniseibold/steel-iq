@@ -2020,6 +2020,8 @@ class TradeLPModel:
         solver = pyo.SolverFactory(_SOLVER_FACTORY_NAMES[self.solver])
         solver.options[_SOLVER_SEED_OPTION_NAMES[self.solver]] = self.random_seed
         solver.options.update(self.solver_options)
+        if self.solver == "gurobi" and (slurm_cpus := os.environ.get("SLURM_CPUS_PER_TASK")):
+            solver.options["Threads"] = int(slurm_cpus)
         if self.solver == "highs":
             solver.options["solver"] = solver_name
             if relaxed_tolerances:
@@ -2030,7 +2032,8 @@ class TradeLPModel:
                 )
         solver.config.load_solution = False  # Don't try to load infeasible solution
         # The solver's log reaches the run log via the pyomo appsi logger; tee=True also mirrors it to stdout.
-        highs_log = os.environ.get("STEELO_HIGHS_LOG", "").lower() in {"1", "true", "yes"}
+        solver_log_env = "STEELO_GUROBI_LOG" if self.solver == "gurobi" else "STEELO_HIGHS_LOG"
+        highs_log = os.environ.get(solver_log_env, "").lower() in {"1", "true", "yes"}
         result = solver.solve(self.lp_model, load_solutions=False, warmstart=warm_start, tee=highs_log)
         logger.info(f"operation=trade_optimization duration_s={time.time() - start_time:.3f} solver={solver_name}")
         return solver, result
