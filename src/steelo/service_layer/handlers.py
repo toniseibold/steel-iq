@@ -789,7 +789,8 @@ def update_status_of_furnace_group(cmd: commands.UpdateFurnaceGroupStatus, uow: 
                     need = env.get_co2_need(fg.technology, fg.capacity, fg.chosen_reductant)
                     if need > 0.0:
                         env.co2_storage_firm[iso3] = env.co2_storage_firm.get(iso3, 0.0) + need
-                        env.co2_storage_reserved[iso3] = env.co2_storage_reserved.get(iso3, 0.0) - d * need
+                        if old_status.lower() == "announced":
+                            env.co2_storage_reserved[iso3] = env.co2_storage_reserved.get(iso3, 0.0) - d * need
 
                     # Trigger FurnaceGroupAdded event to update capacity tracking
                     plant.furnace_group_added(

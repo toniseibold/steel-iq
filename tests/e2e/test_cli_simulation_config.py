@@ -892,3 +892,175 @@ def test_cli_baseload_power_sim_dir_flag_is_refused_at_parse_time(capsys):
 
     assert raised.value.code == 2
     assert "--baseload-power-sim-dir" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("share", ["-0.1", "1.1", "nan", "inf"])
+def test_cli_primary_iron_invalid_share_is_refused_before_setup(share, capsys):
+    with patch.object(sys, "argv", ["run_simulation", "--eu-primary-iron-share", share]):
+        with pytest.raises(SystemExit) as raised:
+            run_full_simulation()
+    assert raised.value.code == 2
+    assert "demand_share" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags,enabled,share",
+    [([], False, 0.10), (["--assess-eu-primary-iron", "--eu-primary-iron-share", "0.15"], True, 0.15)],
+)
+@patch("steelo.entrypoints.cli.setup_legacy_symlinks")
+@patch("steelo.entrypoints.cli.update_output_symlink")
+@patch("steelo.entrypoints.cli.update_data_symlink")
+@patch("steelo.entrypoints.cli.bootstrap_simulation")
+@patch("steelo.data.DataPreparationService")
+@patch("steelo.data.DataManager")
+def test_cli_primary_iron_config_is_passed_and_serialized(
+    mock_data_manager_class,
+    mock_data_prep_service_class,
+    mock_create_runner,
+    mock_update_data_symlink,
+    mock_update_output_symlink,
+    mock_setup_legacy_symlinks,
+    flags,
+    enabled,
+    share,
+    tmp_path,
+):
+    import json
+
+    stub_cli_dependencies(tmp_path, mock_data_manager_class, mock_data_prep_service_class, mock_create_runner)
+    with patch.object(sys, "argv", ["run_simulation", "--steelo-home", str(tmp_path), *flags]):
+        run_full_simulation()
+    config = mock_create_runner.call_args[0][0]
+    assert config.primary_iron_assessment.enabled is enabled
+    assert config.primary_iron_assessment.demand_share == share
+    saved = json.loads((config.output_dir / "simulation_config.json").read_text())
+    assert saved["primary_iron_assessment"]["demand_share"] == share
+    assert saved["primary_iron_assessment"]["enabled"] is enabled
+
+
+@pytest.mark.parametrize("origin", ["any", "eu"])
+@patch("steelo.entrypoints.cli.setup_legacy_symlinks")
+@patch("steelo.entrypoints.cli.update_output_symlink")
+@patch("steelo.entrypoints.cli.update_data_symlink")
+@patch("steelo.entrypoints.cli.bootstrap_simulation")
+@patch("steelo.data.DataPreparationService")
+@patch("steelo.data.DataManager")
+def test_cli_primary_steel_policy_configuration(
+    mock_data_manager_class,
+    mock_data_prep_service_class,
+    mock_create_runner,
+    mock_update_data_symlink,
+    mock_update_output_symlink,
+    mock_setup_legacy_symlinks,
+    origin,
+    tmp_path,
+):
+    import json
+
+    stub_cli_dependencies(tmp_path, mock_data_manager_class, mock_data_prep_service_class, mock_create_runner)
+    argv = [
+        "run_simulation",
+        "--steelo-home",
+        str(tmp_path),
+        "--enable-eu-primary-steel-policy",
+        "--eu-primary-steel-share",
+        "0.15",
+        "--eu-primary-steel-start-year",
+        "2032",
+        "--eu-primary-steel-ramp-years",
+        "3",
+        "--eu-primary-steel-iron-origin",
+        origin,
+        "--eu-primary-steel-shortfall-penalty",
+        "6000",
+    ]
+    with patch.object(sys, "argv", argv):
+        run_full_simulation()
+    config = mock_create_runner.call_args[0][0]
+    saved = json.loads((config.output_dir / "simulation_config.json").read_text())["primary_steel_policy"]
+    assert saved == {
+        "enabled": True,
+        "demand_share": 0.15,
+        "start_year": 2032,
+        "ramp_years": 3,
+        "iron_origin": origin,
+        "shortfall_penalty_usd_per_t": 6000,
+    }
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--climate-club-join-sourcing"],
+        ["--climate-club", "australia", "--climate-club-join-sourcing"],
+        ["--climate-club-investment-parameters", "same"],
+        ["--climate-club", "china", "--climate-club-investment-reference", "USA"],
+        ["--climate-club-members", "Australia"],
+    ],
+)
+def test_cli_climate_club_rejects_inconsistent_options_before_setup(flags):
+    with patch.object(sys, "argv", ["run_simulation", *flags]):
+        with pytest.raises(SystemExit) as exc:
+            run_full_simulation()
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@patch("steelo.entrypoints.cli.setup_legacy_symlinks")
+@patch("steelo.entrypoints.cli.update_output_symlink")
+@patch("steelo.entrypoints.cli.update_data_symlink")
+@patch("steelo.entrypoints.cli.bootstrap_simulation")
+@patch("steelo.data.DataPreparationService")
+@patch("steelo.data.DataManager")
+def test_cli_climate_club_configuration_reaches_runner_and_saved_config(
+    mock_data_manager_class,
+    mock_data_prep_service_class,
+    mock_create_runner,
+    mock_update_data_symlink,
+    mock_update_output_symlink,
+    mock_setup_legacy_symlinks,
+    cached,
+    tmp_path,
+):
+    import json
+
+    stub_cli_dependencies(tmp_path, mock_data_manager_class, mock_data_prep_service_class, mock_create_runner)
+    argv = [
+        "run_simulation",
+        "--steelo-home",
+        str(tmp_path),
+        "--climate-club",
+        "australia",
+        "--climate-club",
+        "china",
+        "--climate-club-members",
+        "CAN",
+        "--climate-club-join-sourcing",
+        "--climate-club-investment-parameters",
+        "same",
+        "--climate-club-investment-reference",
+        "FRA",
+        "--enable-eu-primary-steel-policy",
+        "--eu-primary-steel-iron-origin",
+        "eu",
+    ]
+    cache_dir = tmp_path / "cached_data"
+    if cached:
+        (cache_dir / "fixtures").mkdir(parents=True)
+        mock_data_prep_service_class.return_value.prepare_data.side_effect(output_dir=cache_dir)
+    with (
+        patch.object(sys, "argv", argv),
+        patch(
+            "steelo.data.cache_manager.DataPreparationCache.get_cached_preparation",
+            return_value=cache_dir if cached else None,
+        ),
+    ):
+        run_full_simulation()
+    config = mock_create_runner.call_args[0][0]
+    assert {"AUS", "CAN", "CHN"} <= config.climate_club.members
+    assert config.climate_club.join_sourcing is True
+    assert config.climate_club.investment_reference == "FRA"
+    saved = json.loads((config.output_dir / "simulation_config.json").read_text())["climate_club"]
+    assert saved["presets"] == ["australia", "china"]
+    assert saved["investment_parameters"] == "same"
+    assert saved["investment_reference"] == "FRA"

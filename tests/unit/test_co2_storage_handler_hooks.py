@@ -468,3 +468,20 @@ def test_handler_scan_bit_identity_after_switching_technology(tmp_path):
     env.scan_co2_storage_counters(uow)
 
     assert env.co2_storage_firm == pytest.approx(handler_firm)
+
+
+def test_policy_considered_to_construction_does_not_release_nonexistent_reservation(tmp_path):
+    env = _make_env(tmp_path)
+    env.year = Year(2030)
+    tech = _make_ccs_tech(co2_stored=2.0)
+    fg = _make_fg("fg1", tech, capacity=1000.0, status="considered")
+    plant = _make_plant("p1", "DEU", [fg])
+    need = env.get_co2_need(tech, 1000.0, "Coke+PCI")
+    uow = FakeUoW([plant])
+    update_status_of_furnace_group(
+        UpdateFurnaceGroupStatus(fg_id="fg1", plant_id="p1", new_status="construction"), uow=uow, env=env
+    )
+    assert env.co2_storage_firm["DEU"] == pytest.approx(need)
+    assert env.co2_storage_reserved.get("DEU", 0.0) == 0.0
+    assert fg.lifetime.time_frame.start == 2034
+    assert fg.lifetime.time_frame.end == 2054

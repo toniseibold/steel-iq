@@ -508,6 +508,9 @@ def bootstrap_simulation(
         env.set_trade_tariffs(trade_tariffs=repository_json.trade_tariffs.list())
         env.set_legal_process_connectors(legal_process_connectors=repository_json.legal_process_connectors.list())
         env.carbon_border_mechanisms = repository_json.carbon_border_mechanisms.list()
+        from .climate_clubs import apply_climate_club
+
+        apply_climate_club(env)
         _check_common_carbon_cost_series(env.carbon_border_mechanisms, env.carbon_costs)
         env.willingness_to_pay = repository_json.willingness_to_pay.list()
         env.railway_costs = repository_json.railway_costs.list()
@@ -584,6 +587,11 @@ def bootstrap_simulation(
         # Initialize empty secondary feedstock constraints for test repositories
         env.initiate_secondary_feedstock_constraints([])
         env.initiate_aggregated_metallic_charge_constraints([])
+
+    if not repository_json:
+        from .climate_clubs import apply_climate_club
+
+        apply_climate_club(env)
 
     # Set configuration attributes
     # Note: global_bf_ban removed - now handled via allowed_techs system

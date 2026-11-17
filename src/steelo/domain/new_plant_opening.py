@@ -441,7 +441,7 @@ def prepare_cost_data_for_business_opportunity(
                         Year(target_year + construction_time),
                         Year(target_year + construction_time + plant_lifetime),
                         captive=captive,
-                        forced_reductant=forced_reductant,
+                        **({"forced_reductant": forced_reductant} if forced_reductant is not None else {}),
                     )
                     committed_reductant = forced_reductant or (score_series.picks[0] if score_series.picks else "")
                     if committed_reductant != reductant:

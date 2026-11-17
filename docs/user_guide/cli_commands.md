@@ -517,3 +517,260 @@ Examples:
   # Download to custom directory
   download-latest --platform windows --output-dir ./my-downloads
 ```
+
+
+## Primary-iron assessment (diagnostic phase)
+
+`run_simulation` accepts an opt-in EU+EFTA+UK assessment:
+
+```bash
+run_simulation --master-excel /path/to/master_input.xlsx \
+  --assess-eu-primary-iron \
+  --eu-primary-iron-share 0.10 \
+  --eu-primary-iron-start-year 2030 \
+  --eu-primary-iron-ramp-years 5 \
+  --eu-primary-iron-per-steel 1.1 \
+  --eu-primary-iron-horizon-years 15
+```
+
+`--eu-primary-iron-share` is a fraction of **EU+EFTA+UK steel demand**,
+not a fraction of actual metallic inputs. Set `0.15` for 15%. The default is
+`0.10`; the assessment is disabled unless `--assess-eu-primary-iron` is passed.
+The scenario conversion from steel to physical iron tonnes is explicit and
+adjustable. With a five-year ramp starting in 2030, the target is zero in 2030
+and reaches the full configured share in 2035. A zero-year ramp starts at the
+full share.
+
+Python callers can set `SimulationConfig.primary_iron_assessment` to a
+`PrimaryIronAssessmentConfig`. The CLI saves these settings in the run's
+`simulation_config.json`.
+
+Each geospatial investment cycle exports CSV partitions under
+`data/primary_iron_assessment/`:
+
+- `capacity_screen_YEAR.csv`: annual demand-equivalent targets, gross EU/ROW
+  primary-iron supply from operating and under-construction capacity, H2 capacity,
+  and the earliest ordinary candidate commissioning year. Retirements and
+  commissioning dates are respected. Missing demand is flagged, not treated as
+  a zero requirement. The look-ahead spans at least the ordinary candidate lead
+  time and stops at the simulation end year.
+- `h2_candidates_YEAR.csv`: existing H2 merit-order diagnostics annotated with
+  the primary requirement at commissioning. NPVs are **baseline product-market
+  NPVs**, not EU destination/CBAM-aware valuations. The candidate set is the
+  existing sampled/filtered merit-order set, not an exhaustive project search.
+  This file is omitted when there are no candidate rows.
+
+These are read-only diagnostics: no quota is imposed, no construction is forced,
+and no price or investment decision is changed. Gross capacity ignores competing
+ROW demand, material compatibility and trade restrictions: a zero gross capacity
+gap does not demonstrate deliverability. Positive H2 capacity is not a guarantee
+that it is available to EU customers. Reports do not claim to prove a missed
+investment. Destination-aware project valuation and network-constrained supply
+assessment are subsequent implementation stages.
+
+This feature is separate from `--enable-eu-h2-dri-quota`, which explicitly forces
+H2 investment and enforces an H2 delivery floor.
+
+## EU primary-steel security policy
+
+To activate the production requirement (rather than only its diagnostic):
+
+```bash
+run_simulation --master-excel /path/to/master_input.xlsx \
+  --enable-eu-primary-steel-policy \
+  --eu-primary-steel-share 0.10 \
+  --eu-primary-steel-start-year 2030 \
+  --eu-primary-steel-iron-origin any
+```
+
+The target is primary-derived **steel produced in EU+EFTA+UK**, measured against
+total EU+EFTA+UK steel demand. EU-made steel exported to ROW qualifies. Imported
+finished steel does not. Only the output attributable to primary iron counts:
+the LP divides each primary-iron input by its steelmaking BOM input ratio.
+Scrap-derived output is not credited. This uses process-specific yields, not the
+diagnostic's `--eu-primary-iron-per-steel` conversion.
+
+- `--eu-primary-steel-share`: adjustable fraction, default `0.10`.
+- `--eu-primary-steel-iron-origin any`: imports allowed (default).
+- `--eu-primary-steel-iron-origin eu`: iron must originate in EU ore reduction.
+  Imported ore is allowed, but processing imported DRI/HBI in EU does not turn it
+  into domestic primary iron. Conserved origin tags follow intermediate flows.
+- `--eu-primary-steel-start-year`: default `2030`.
+- `--eu-primary-steel-ramp-years`: default `0`. As with the diagnostic, a positive
+  ramp starts at zero and reaches the target that many years after the start.
+- `--eu-primary-steel-shortfall-penalty`: default `5000` USD per missing tonne of
+  primary-derived steel. This is a soft constraint: impossible or sufficiently
+  expensive compliance can produce a reported shortfall. The penalty is separate
+  from the existing unmet-demand and minimum-utilization penalties.
+
+The share/start/ramp flags are aliases of the corresponding
+`--eu-primary-iron-*` flags, so enabling both assessment and policy uses the same
+target schedule. Python callers configure `SimulationConfig.primary_steel_policy`
+with `PrimarySteelPolicyConfig`. It is disabled by default.
+
+When the policy is active, primary-iron imports from ROW into the entire
+EU+EFTA+UK scope receive the net carbon adjustment
+`max(0, embedded_emissions * destination_carbon_price - carbon_already_paid)`.
+This covers iron delivered to intermediate processors as well as steelmakers.
+Existing adjustments on those arcs are replaced, not stacked; intra-EU iron
+flows are exempt. Workbook destination prices (including existing common-bloc
+price resolution) still determine the rate. Missing destination prices cause an
+error instead of silently exempting imports. A configured zero price legitimately
+produces no charge; this policy does not invent a USD 400 carbon price.
+Grey iron pays where its embedded-carbon liability exceeds carbon already paid.
+The charge enters both the LP objective and downstream material-cost accounting.
+Emissions retain the trade model's own-stage plus lagged-upstream convention.
+
+Annual outputs under `data/primary_steel_policy/`:
+
+- `compliance_YEAR.csv`: solved LP target, credited steel, shortfall, iron imports,
+  and realized carbon adjustment. This is explicitly before disaggregation.
+- `final_compliance_YEAR.csv`: independent audit of final allocations, including
+  origin tracing in EU-only mode. This exposes any additional shortfall caused by
+  disaggregation rather than certifying compliance from the clustered LP alone.
+
+Both `--eu-primary-steel-iron-origin any` and `eu` plan capacity
+one construction period ahead. Before commercial plant decisions, the policy protects
+eligible ironmaking and compatible EU steelmaking needed during that interval.
+With `any`, existing iron suppliers and new iron projects worldwide participate;
+with `eu`, iron suppliers must be in Europe (or explicitly joined sourcing partners).
+Foreign steelmaking never counts toward the European production floor.
+Protection does not extend recorded retirement dates. When future capacity is
+insufficient, the planner reserves candidates in the eligible countries for every allowed
+technology, values them for immediate construction using ordinary country carbon
+prices and reductant optimization, and procures a compatible set of whole plants.
+Projects may have negative commercial NPVs: this represents an explicit security
+policy, not a prediction of unsubsidized private investment. The reported negative
+NPV is indicative support required, not a transfer booked to company balances.
+
+Policy procurement bypasses commercial profitability, consideration delays and
+annual commercial build-volume limits. Construction lead times, technology
+availability and shared CO2 storage headroom remain binding. The planning network
+uses steelmaking BOM yields, feedstock maximum shares, source and consumer
+capacities, and hot-metal distance restrictions. It forecasts the target-year
+reductant using the ordinary annual cost rule and applies the target-year
+regional biomass, CO2-storage and other secondary-feedstock limits to both
+existing and new production. These are shared budgets across plants, with BOM
+requirements in tonnes per tonne of output. A biomass-dependent blast furnace
+with zero biomass supply cannot provide coverage or displace usable DRI in the
+retention plan. The planner does not change the input availability or force a
+different reductant to hide a shortage.
+
+It is a capacity screen; annual trade dispatch still resolves ore, energy prices,
+detailed transport and actual
+compliance. Unavoidable capacity or dispatch shortfalls remain explicitly
+reported, including shortages arising too late for construction to finish.
+
+Additional outputs in both sourcing modes:
+
+- `retained_capacity_YEAR.csv`: assets protected from commercial closure or
+  switching, with target years and unchanged retirement dates. `reductant` is the
+  projected target-year route; `current_reductant` records the route observed
+  when planning.
+- `capacity_plan_YEAR.csv`: future target, coverage before/after procurement,
+  residual capacity shortfall and indicative support.
+- `capacity_projects_YEAR.csv`: selected technology, reductant, location,
+  commissioning year, baseline NPV and indicative support for each new project.
+
+The adjustable share remains `--eu-primary-steel-share` (default `0.10`). No new
+flag is needed for capacity planning. For a 25% floor use
+`--eu-primary-steel-share 0.25`. Global-origin (`any`) projects use the same explicit
+policy procurement as EU-origin projects; this is not an endogenous export-price
+or subsidy forecast. Imported iron remains subject to the existing net carbon
+adjustment in annual dispatch. Neither mode mandates hydrogen.
+
+## Climate clubs
+
+Climate clubs apply run-local overrides **after prepared master inputs load** and
+before plant costs, hydrogen cost caps and investment decisions are initialized.
+They work with cached preparation and leave the workbook and shared JSON caches
+unchanged. Without a climate-club option, baseline behaviour is unchanged.
+
+Every club includes Europe, defined here as **EU27 + EFTA + UK**. Membership is a
+separate attribute; partners do not become EU members for unrelated model rules.
+
+| `--climate-club` preset | Additional countries |
+|---|---|
+| `europe` | None (European carbon-policy harmonisation only) |
+| `china` | China |
+| `india` | India |
+| `australia` | Australia |
+| `canada` | Canada |
+| `resource-partners` | Australia, Canada |
+| `southern-partners` | Brazil, Chile, South Africa |
+| `balanced` | Australia, Canada, Japan, South Korea |
+
+Repeat `--climate-club` to combine presets. Alternatively, or additionally, use
+`--climate-club-members AUS CAN ...` with ISO-3 codes. Unknown country codes fail
+when the prepared country mappings are loaded.
+
+All members adopt the **EU carbon-price trajectory from the master inputs** for
+all simulation years. EU/EFTA border mechanisms are replaced by a common club
+CBAM using the workbook's EU start/end dates. Imports into any member are covered,
+trade within the club is exempt, and foreign carbon payments receive the model's
+existing credit. Unrelated border mechanisms and ordinary tariffs are retained.
+The model requires a non-zero EU carbon trajectory and an EU CBAM input row.
+
+### Sourcing eligibility
+
+By default, partners do **not** join the European primary-iron origin requirement.
+To make ore reduced in partner countries eligible, combine:
+
+```bash
+run_simulation \
+  --climate-club resource-partners \
+  --climate-club-join-sourcing \
+  --enable-eu-primary-steel-policy \
+  --eu-primary-steel-share 0.10 \
+  --eu-primary-steel-start-year 2030 \
+  --eu-primary-steel-iron-origin eu
+```
+
+Use `0.20` for a 20% requirement. The target remains based on **European steel
+demand**, and only steel production **in Europe** qualifies. Partners' primary
+iron can supply that steel; their finished steel does not qualify. Origin is
+tracked from ore reduction, preventing re-export/briquetting from relabelling
+nonmember iron. The investment planner can retain/procure eligible partner iron
+plants, while eligible steelmaking capacity remains European. As with the existing
+European policy, procurement can construct negative-NPV projects and reports its
+indicative support. No new financing subsidy is created by sourcing membership.
+This is a primary-steel requirement, not a low-emissions technology requirement.
+
+`--no-climate-club-join-sourcing` explicitly keeps Europe-only origins (the default).
+The positive flag requires an enabled primary-steel policy and `iron-origin eu`;
+with `iron-origin any`, all iron origins already qualify.
+
+### Investment parameters
+
+`--climate-club-investment-parameters individual` is the default: every country
+keeps the workbook's financing rates and subsidies.
+
+To replace **partners'** financing and subsidy assumptions with those of a
+European reference country:
+
+```bash
+run_simulation \
+  --climate-club balanced \
+  --climate-club-investment-parameters same \
+  --climate-club-investment-reference DEU
+```
+
+The default reference is **Germany (`DEU`)**; another EU/EFTA/UK ISO-3 code can be
+specified. European countries themselves keep their individual investment inputs.
+The override copies per-technology cost of debt, cost of equity and recorded WACC,
+plus the reference country's **national** CAPEX, OPEX, debt and energy subsidy
+schedules. Partners' original national and subnational subsidy schedules are
+replaced, avoiding stacking; reference-country subnational subsidies are not
+copied. An empty national reference scheme therefore removes partner subsidies.
+Reference financing data must cover the partner's technologies.
+
+Resource availability, ore, transport, ordinary operating costs and unsubsidised
+energy prices remain country-specific. In particular, this flag does **not**
+recalculate externally prepared renewable electricity/hydrogen price datasets
+from the copied WACC; it changes financing inputs used in modelled investments.
+It adds no purchasing premium or additional demand policy.
+
+The chosen options are saved in `simulation_config.json`. Once inputs load,
+`climate_club_overrides.json` records resolved membership, sourcing eligibility,
+before/after carbon and financing inputs, and effective subsidy schedules.
+Python callers can supply `ClimateClubConfig` through `SimulationConfig.climate_club`.

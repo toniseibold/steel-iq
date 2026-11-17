@@ -2550,7 +2550,7 @@ def read_biomass_availability(excel_path: Path, sheet_name: str = "Biomass avail
                         scenario=scenario,
                         unit=unit,
                         year=Year(int(year)),
-                        availability=float(row[year]) * conversion_factor,
+                        availability=float(row[year]) * conversion_factor,  # 0, #
                     )
                     availabilities.append(availability)
                 except (ValueError, TypeError) as e:

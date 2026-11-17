@@ -1,4 +1,4 @@
-from dataclasses import MISSING, dataclass, field, InitVar, fields, asdict
+from dataclasses import MISSING, dataclass, field, InitVar, fields, asdict, is_dataclass
 from pathlib import Path
 from typing import Optional, Callable, Any, TYPE_CHECKING
 import logging
@@ -20,8 +20,11 @@ from steelo.simulation_types import TechSettingsMap, get_default_technology_sett
 from steelo.utilities import energy_trace
 from steelo.utilities.memory_profiling import MemoryTracker
 
+from .climate_clubs import ClimateClubConfig
 from .capacity_policy.config import CapacityPolicyConfig
 from .h2_dri_quota.config import H2DRIQuotaConfig
+from .primary_iron.config import PrimaryIronAssessmentConfig
+from .primary_iron.policy_config import PrimarySteelPolicyConfig
 from .domain import Year, Plant, PlantGroup
 from .domain.models import update_hot_metal_access
 from .domain.constants import CONSTRUCTION_TIME_DEFAULT, RANDOM_SEED_DEFAULT
@@ -401,6 +404,10 @@ class SimulationConfig:
     capacity_policy: CapacityPolicyConfig = field(default_factory=CapacityPolicyConfig)
     # Optional EU27+EFTA+UK hydrogen-DRI production quota; dormant by default.
     h2_dri_quota: H2DRIQuotaConfig = field(default_factory=H2DRIQuotaConfig)
+    # Read-only primary-iron demand/capacity diagnostics; no forced investment.
+    primary_iron_assessment: PrimaryIronAssessmentConfig = field(default_factory=PrimaryIronAssessmentConfig)
+    primary_steel_policy: PrimarySteelPolicyConfig = field(default_factory=PrimarySteelPolicyConfig)
+    climate_club: ClimateClubConfig = field(default_factory=ClimateClubConfig)
     # New plant opening
     consideration_time: int = (
         3  # Minimum number of years a considered business opportunity needs to be NPV-positive before being announced
@@ -1007,7 +1014,14 @@ def config_default(name: str) -> Any:
     Raises:
         KeyError: When the name is no such field, or the field has no default (``start_year``, for one).
     """
-    nested_classes: dict[str, type] = {"geo_config": GeoConfig, "capacity_policy": CapacityPolicyConfig}
+    nested_classes: dict[str, type] = {
+        "geo_config": GeoConfig,
+        "capacity_policy": CapacityPolicyConfig,
+        "h2_dri_quota": H2DRIQuotaConfig,
+        "primary_iron_assessment": PrimaryIronAssessmentConfig,
+        "primary_steel_policy": PrimarySteelPolicyConfig,
+        "climate_club": ClimateClubConfig,
+    }
     prefix, _, field_name = name.rpartition(".")
     config_class = nested_classes[prefix] if prefix else SimulationConfig
     config_field = {f.name: f for f in fields(config_class)}[field_name]
@@ -1040,7 +1054,7 @@ def config_as_json_dict(config: SimulationConfig) -> dict[str, Any]:
         value = getattr(config, config_field.name)
         if isinstance(value, Path):
             value = str(value)
-        elif config_field.name in ("geo_config", "capacity_policy"):
+        elif is_dataclass(value) and not isinstance(value, type):
             value = asdict(value)
         elif config_field.name == "technology_settings":
             value = {code: settings.to_dict() for code, settings in value.items()}

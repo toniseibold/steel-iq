@@ -137,7 +137,7 @@ def test_config_factory_records_the_geo_data_version_the_preparation_wrote(prepa
 
 def test_deterministic_agents_force_announcement_and_construction_probabilities_to_one():
     """
-    Tests that probabilistic_agents=False makes the new-plant announcement and
+    Tests that the deterministic default makes the new-plant announcement and
     construction draws deterministic (probability 1), regardless of defaults.
     """
     config = SimulationConfig(
@@ -145,7 +145,6 @@ def test_deterministic_agents_force_announcement_and_construction_probabilities_
         end_year=Year(2060),
         master_excel_path=Path("test.xlsx"),
         output_dir=Path("/tmp/output"),
-        probabilistic_agents=False,
     )
 
     assert config.probability_of_construction == 1.0
@@ -174,7 +173,7 @@ def test_deterministic_agents_force_full_npv_sampling_with_narrowed_priority_sha
 
 def test_probabilistic_agents_keep_default_announcement_and_construction_probabilities():
     """
-    Tests that probabilistic_agents=True (the default) preserves the stochastic
+    Tests that probabilistic_agents=True preserves the stochastic
     announcement and construction probabilities.
     """
     config = SimulationConfig(
@@ -182,6 +181,7 @@ def test_probabilistic_agents_keep_default_announcement_and_construction_probabi
         end_year=Year(2060),
         master_excel_path=Path("test.xlsx"),
         output_dir=Path("/tmp/output"),
+        probabilistic_agents=True,
     )
 
     assert config.probabilistic_agents is True
@@ -191,7 +191,7 @@ def test_probabilistic_agents_keep_default_announcement_and_construction_probabi
 
 def test_probabilistic_agents_keep_default_npv_sampling_and_priority_share():
     """
-    Tests that probabilistic_agents=True (the default) preserves the default
+    Tests that probabilistic_agents=True preserves the default
     calculate_npv_sites_share and geo_config.pick_priority_sites_share values.
     """
     config = SimulationConfig(
@@ -199,6 +199,7 @@ def test_probabilistic_agents_keep_default_npv_sampling_and_priority_share():
         end_year=Year(2060),
         master_excel_path=Path("test.xlsx"),
         output_dir=Path("/tmp/output"),
+        probabilistic_agents=True,
     )
 
     assert config.probabilistic_agents is True

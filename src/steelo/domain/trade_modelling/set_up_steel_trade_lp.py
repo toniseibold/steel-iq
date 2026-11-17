@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 from collections import Counter, defaultdict
 import pyomo.environ as pyo
 from steelo.domain.constants import LP_TOLERANCE, T_TO_KT
+from steelo.domain.carbon_border import carbon_border_adjustment
 
 
 def _ensure_secondary_feedstock_supplier(
@@ -979,12 +980,14 @@ def adapt_allocation_costs_for_carbon_border_mechanisms(
         price = destination_prices.get(to_iso3, 0.0)
         embedded = from_pc.emission_intensity + from_pc.upstream_emission_intensity
         paid = from_pc.production_cost + from_pc.upstream_carbon_cost_paid
-        diff = embedded * price - paid
-        adjustment = 0.0
-        if to_iso3 in covered_countries:
-            adjustment += max(0.0, diff)
-        if export_rebates and from_iso3 in covered_countries:
-            adjustment += min(0.0, diff)
+        adjustment = carbon_border_adjustment(
+            embedded_emissions=embedded,
+            carbon_paid=paid,
+            destination_price=price,
+            destination_covered=to_iso3 in covered_countries,
+            source_covered=from_iso3 in covered_countries,
+            export_rebates=export_rebates,
+        )
         if adjustment == 0.0:
             continue
         key = (from_pc.name, to_pc.name, comm.name)
@@ -1343,6 +1346,15 @@ def set_up_steel_trade_lp(
     from steelo.h2_dri_quota.policy import add_h2_dri_production_quota
 
     add_h2_dri_production_quota(lp_model, message_bus, int(year), config)
+    primary_policy = getattr(config, "primary_steel_policy", None)
+    if primary_policy is not None and primary_policy.enabled is True and int(year) >= primary_policy.start_year:
+        from steelo.primary_iron.policy import add_primary_steel_policy
+
+        if destination_prices is None:
+            # The primary-steel policy explicitly covers iron imports into all
+            # EU+EFTA+UK members, including members missing workbook bloc flags.
+            destination_prices = resolve_destination_carbon_prices(message_bus.env, [], {}, year)
+        add_primary_steel_policy(lp_model, message_bus, int(year), destination_prices)
     lp_model = fix_to_zero_allocations_where_distance_doesnt_match_commodity(
         trade_lp=lp_model, config=config, env=message_bus.env if hasattr(message_bus, "env") else None
     )

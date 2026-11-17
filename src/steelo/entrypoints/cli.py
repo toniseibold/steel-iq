@@ -18,8 +18,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from ..climate_clubs import ClimateClubConfig, PRESETS
 from ..domain import Year
 from ..domain.constants import END_YEAR_DEFAULT, RANDOM_SEED_DEFAULT, START_YEAR_DEFAULT
+from ..primary_iron.config import PrimaryIronAssessmentConfig
+from ..primary_iron.policy_config import PrimarySteelPolicyConfig
 
 from ..simulation import SimulationConfig, config_as_json_dict, config_default, run_names_in_use, unique_run_name
 from ..bootstrap import bootstrap_simulation
@@ -277,6 +280,73 @@ def _build_parser() -> argparse.ArgumentParser:
         "and a gurobipy installation reachable from wherever the simulation runs; you must "
         "follow the terms of your license.",
     )
+    parser.add_argument(
+        "--assess-eu-primary-iron",
+        action="store_true",
+        help="Export diagnostic EU+EFTA+UK primary-iron demand/capacity assessments; does not enforce a quota",
+    )
+    parser.add_argument(
+        "--eu-primary-iron-share",
+        "--eu-primary-steel-share",
+        type=float,
+        default=0.10,
+        help="Steel-demand share (0–1; default 0.10)",
+    )
+    parser.add_argument("--eu-primary-iron-start-year", "--eu-primary-steel-start-year", type=int, default=2030)
+    parser.add_argument("--eu-primary-iron-ramp-years", "--eu-primary-steel-ramp-years", type=int, default=0)
+    parser.add_argument(
+        "--eu-primary-iron-per-steel",
+        type=float,
+        default=1.1,
+        help="Scenario tonnes iron per tonne steel",
+    )
+    parser.add_argument("--eu-primary-iron-horizon-years", type=int, default=15)
+    parser.add_argument(
+        "--enable-eu-primary-steel-policy",
+        action="store_true",
+        help="Require primary-derived steel production in EU+EFTA+UK; exports qualify; apply iron-import CBAM",
+    )
+    parser.add_argument("--eu-primary-steel-iron-origin", choices=("any", "eu"), default="any")
+    parser.add_argument(
+        "--eu-primary-steel-shortfall-penalty",
+        type=float,
+        default=5000.0,
+        help="USD per missing tonne of primary-derived steel (default: 5000)",
+    )
+
+    parser.add_argument(
+        "--climate-club",
+        choices=tuple(PRESETS),
+        action="append",
+        default=[],
+        help="Climate alliance with EU+EFTA+UK; repeat to combine presets (default: disabled)",
+    )
+    parser.add_argument(
+        "--climate-club-members",
+        nargs="+",
+        default=[],
+        metavar="ISO3",
+        help="Additional club members, e.g. AUS CAN; Europe is always included",
+    )
+    parser.add_argument(
+        "--climate-club-join-sourcing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Allow club partners' ore-reduced iron to count with --eu-primary-steel-iron-origin eu",
+    )
+    parser.add_argument(
+        "--climate-club-investment-parameters",
+        choices=("individual", "same"),
+        default="individual",
+        help="Keep workbook financing/subsidies, or copy a European reference country's to partners",
+    )
+    parser.add_argument(
+        "--climate-club-investment-reference",
+        default="DEU",
+        metavar="ISO3",
+        help="European country whose national financing/subsidies partners copy in 'same' mode (default: DEU)",
+    )
+
     return parser
 
 
@@ -316,6 +386,39 @@ def run_full_simulation() -> None:
     # Parse the command-line arguments
     try:
         args = parser.parse_args()
+        try:
+            climate_club = ClimateClubConfig(
+                presets=args.climate_club,
+                additional_members=args.climate_club_members,
+                join_sourcing=args.climate_club_join_sourcing,
+                investment_parameters=args.climate_club_investment_parameters,
+                investment_reference=args.climate_club_investment_reference,
+            )
+            if climate_club.join_sourcing and (
+                not args.enable_eu_primary_steel_policy or args.eu_primary_steel_iron_origin != "eu"
+            ):
+                raise ValueError(
+                    "--climate-club-join-sourcing requires --enable-eu-primary-steel-policy "
+                    "and --eu-primary-steel-iron-origin eu"
+                )
+            primary_iron_assessment = PrimaryIronAssessmentConfig(
+                enabled=args.assess_eu_primary_iron,
+                demand_share=args.eu_primary_iron_share,
+                start_year=args.eu_primary_iron_start_year,
+                ramp_years=args.eu_primary_iron_ramp_years,
+                iron_per_steel=args.eu_primary_iron_per_steel,
+                horizon_years=args.eu_primary_iron_horizon_years,
+            )
+            primary_steel_policy = PrimarySteelPolicyConfig(
+                enabled=args.enable_eu_primary_steel_policy,
+                demand_share=args.eu_primary_iron_share,
+                start_year=args.eu_primary_iron_start_year,
+                ramp_years=args.eu_primary_iron_ramp_years,
+                iron_origin=args.eu_primary_steel_iron_origin,
+                shortfall_penalty_usd_per_t=args.eu_primary_steel_shortfall_penalty,
+            )
+        except ValueError as exc:
+            parser.error(f"Policy configuration: {exc}")
 
         if args.credit_validity_years is not None and args.credit_validity_years <= 0:
             parser.error("--credit-validity-years must be a positive number of years")
@@ -509,6 +612,9 @@ def run_full_simulation() -> None:
                 if args.optimization_solver == "gurobi":
                     console.print(f"[yellow]{GUROBI_LICENSE_NOTICE}[/yellow]")
 
+            config.primary_iron_assessment = primary_iron_assessment
+            config.primary_steel_policy = primary_steel_policy
+            config.climate_club = climate_club
             if args.enable_eu_h2_dri_quota:
                 config.h2_dri_quota.enabled = True
                 config.h2_dri_quota.demand_share = args.eu_h2_dri_quota_share
@@ -630,6 +736,9 @@ def run_full_simulation() -> None:
                     if args.optimization_solver == "gurobi":
                         console.print(f"[yellow]{GUROBI_LICENSE_NOTICE}[/yellow]")
 
+                config.primary_iron_assessment = primary_iron_assessment
+                config.primary_steel_policy = primary_steel_policy
+                config.climate_club = climate_club
                 if args.enable_eu_h2_dri_quota:
                     config.h2_dri_quota.enabled = True
                     config.h2_dri_quota.demand_share = args.eu_h2_dri_quota_share

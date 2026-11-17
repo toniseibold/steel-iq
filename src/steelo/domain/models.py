@@ -1229,6 +1229,8 @@ class FurnaceGroup:
         # hydrogen locked.  The quota planner only forces these candidates.
         self.h2_dri_quota_candidate: bool = False
         self.h2_dri_quota_eaf_candidate: bool = False
+        self.primary_steel_protected: bool = False
+        self.primary_steel_candidate_year: int | None = None
         self.cost_breakdown_keys = cost_breakdown_keys
         self.carbon_breakdown_keys = carbon_breakdown_keys
         self.allocated_volumes = allocated_volumes
@@ -6670,6 +6672,9 @@ class PlantGroup:
         minimum_priority_dri_opportunities: int = 0,
         h2_dri_quota_candidate_scope: str = "eu",
         minimum_priority_eaf_opportunities: int = 0,
+        minimum_primary_steel_opportunities: int = 0,
+        primary_iron_sourcing_iso3: frozenset[str] | None = None,
+        primary_iron_global_sourcing: bool = False,
         h2_dri_merit_order_steel_demand_t: float | None = None,
         h2_dri_merit_order_sink: Callable[[list[dict[str, object]]], None] | None = None,
     ) -> commands.Command:
@@ -6914,6 +6919,7 @@ class PlantGroup:
                     construction_time=construction_time,
                     get_bom_from_avg_boms=get_bom_from_avg_boms,
                     reductant_score_series=reductant_score_series,
+                    captive_energy_at=captive_energy_at,
                     iso3_to_region_map=iso3_to_region_map,
                     global_risk_free_rate=global_risk_free_rate,
                     capex_subsidies=capex_subsidies,
@@ -6980,6 +6986,7 @@ class PlantGroup:
                     construction_time=construction_time,
                     get_bom_from_avg_boms=get_bom_from_avg_boms,
                     reductant_score_series=reductant_score_series,
+                    captive_energy_at=captive_energy_at,
                     iso3_to_region_map=iso3_to_region_map,
                     global_risk_free_rate=global_risk_free_rate,
                     capex_subsidies=capex_subsidies,
@@ -7026,6 +7033,7 @@ class PlantGroup:
                     construction_time=construction_time,
                     get_bom_from_avg_boms=get_bom_from_avg_boms,
                     reductant_score_series=reductant_score_series,
+                    captive_energy_at=captive_energy_at,
                     iso3_to_region_map=iso3_to_region_map,
                     global_risk_free_rate=global_risk_free_rate,
                     capex_subsidies=capex_subsidies,
@@ -7182,6 +7190,95 @@ class PlantGroup:
                         new_plant.furnace_groups[0].h2_dri_quota_eaf_candidate = True
                     all_plant_ids.append(new_plant.plant_id)
                     new_plants.append(new_plant)
+        # Domestic-security projects must survive global commercial NPV filtering.
+        # Revalue for construction now (no consideration delay), using the same
+        # country carbon prices and year-wise reductant optimization as PAM.
+        if minimum_primary_steel_opportunities > 0:
+            primary_cost_data = prepare_cost_data_for_business_opportunity(
+                product_to_tech=get_list_of_allowed_techs_for_target_year(
+                    allowed_techs, tech_to_product, Year(current_year)
+                ),
+                best_locations_subset={
+                    product: [
+                        site
+                        for site in sites
+                        if (product == "iron" and primary_iron_global_sourcing)
+                        or str(site["iso3"]).upper()
+                        in (
+                            primary_iron_sourcing_iso3
+                            if product == "iron" and primary_iron_sourcing_iso3 is not None
+                            else priority_dri_iso3
+                        )
+                    ]
+                    for product, sites in locations.items()
+                },
+                current_year=current_year,
+                target_year=Year(current_year),
+                energy_costs=input_costs,
+                capex_dict_all_locs_techs=capex_dict_all_locs_techs,
+                cost_of_debt_all_locs=cost_of_debt_all_locs,
+                cost_of_equity_all_locs=cost_of_equity_all_locs,
+                fopex_all_locs_techs=fopex_all_locs_techs,
+                steel_plant_capacity=steel_plant_capacity,
+                plant_lifetime=plant_lifetime,
+                construction_time=construction_time,
+                get_bom_from_avg_boms=get_bom_from_avg_boms,
+                reductant_score_series=reductant_score_series,
+                captive_energy_at=captive_energy_at,
+                iso3_to_region_map=iso3_to_region_map,
+                global_risk_free_rate=global_risk_free_rate,
+                capex_subsidies=capex_subsidies,
+                debt_subsidies=debt_subsidies,
+                opex_subsidies=opex_subsidies,
+                energy_subsidies=energy_subsidies,
+                most_common_reductant=self.most_common_reductant(active_statuses),
+                environment_most_common_reductant=environment_most_common_reductant,
+                derive_geo_unit=derive_geo_unit,
+            )
+            primary_npvs = calculate_business_opportunity_npvs(
+                cost_data=primary_cost_data,
+                target_year=Year(current_year),
+                market_price=market_price,
+                steel_plant_capacity=steel_plant_capacity,
+                plant_lifetime=plant_lifetime,
+                construction_time=construction_time,
+                equity_share=equity_share,
+                increase_sizing_query=increase_sizing_query,
+            )
+            # Retain a pool for every technology: a high-ranked BF must not
+            # crowd out DRI when no compatible BOF will survive at commissioning.
+            for product, sites in primary_npvs.items():
+                by_tech = defaultdict(list)
+                for site_id, technologies in sites.items():
+                    for tech, npv in technologies.items():
+                        if not math.isfinite(float(npv)):
+                            continue
+                        if get_co2_headroom is not None and get_co2_need_by_name is not None:
+                            reductant = str(primary_cost_data[product][site_id][tech]["reductant"])
+                            need = get_co2_need_by_name(tech, float(steel_plant_capacity), reductant)
+                            if need > get_co2_headroom(site_id[2], int(current_year) + construction_time, 0.0):
+                                continue
+                        by_tech[tech].append((float(npv), site_id))
+                for tech, ranked in by_tech.items():
+                    for npv, site_id in sorted(ranked, reverse=True)[:minimum_primary_steel_opportunities]:
+                        new_plant = self.generate_new_plant(
+                            site_id=site_id,
+                            technology_name=tech,
+                            product=product,
+                            npv=npv,
+                            current_year=current_year,
+                            existent_plant_ids=all_plant_ids,
+                            cost_data=primary_cost_data,
+                            equity_share=equity_share,
+                            steel_plant_capacity=steel_plant_capacity,
+                            dynamic_feedstocks=dynamic_feedstocks.get(tech, dynamic_feedstocks.get(tech.lower(), [])),
+                            plant_lifetime=plant_lifetime,
+                            disposal_cost_outputs=disposal_cost_outputs,
+                            derive_geo_unit=derive_geo_unit,
+                        )
+                        new_plant.furnace_groups[0].primary_steel_candidate_year = int(current_year)
+                        all_plant_ids.append(new_plant.plant_id)
+                        new_plants.append(new_plant)
         candidate_stats["new_plants_created"] = len(new_plants)
         stats_payload = " ".join(f"{key}={value}" for key, value in candidate_stats.items())
         logger.info(f"operation=new_plant_candidate_summary {stats_payload}")
@@ -8223,6 +8320,7 @@ class Environment:
         # iso3 -> technology name -> rate (fraction); includes RENEWABLES_KEY/HYDROGEN_KEY entries
         self.cost_of_debt_by_tech: dict[str, dict[str, float]] = {}
         self.cost_of_equity_by_tech: dict[str, dict[str, float]] = {}
+        self.cost_of_capital_by_tech: dict[str, dict[str, float]] = {}
         self.railway_costs: list[RailwayCost] = []
         self.dynamic_feedstock_cost: dict[str, float] = {}
 
@@ -9042,6 +9140,9 @@ class Environment:
         }
         self.cost_of_equity_by_tech = {
             c.iso3: {tech: rates.cost_of_equity for tech, rates in c.techs.items()} for c in cost_of_capital_list
+        }
+        self.cost_of_capital_by_tech = {
+            c.iso3: {tech: rates.cost_of_capital for tech, rates in c.techs.items()} for c in cost_of_capital_list
         }
         tech_counts = {len(techs) for techs in self.cost_of_debt_by_tech.values()}
         logging.getLogger(f"{__name__}.initiate_cost_of_capital").info(

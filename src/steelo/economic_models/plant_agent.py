@@ -43,6 +43,15 @@ from steelo.h2_dri_quota.policy import (
     required_eu_eaf_opportunity_count,
 )
 from steelo.domain.trade_modelling.trade_lp_modelling import Allocations
+from steelo.primary_iron.investment import (
+    domestic_policy,
+    retain_domestic_capacity,
+    required_domestic_opportunities,
+    procure_domestic_capacity,
+)
+from steelo.primary_iron.assessment import export_capacity_screen, export_candidate_screen
+from steelo.primary_iron.policy import audit_final_primary_steel, export_primary_steel_policy
+from steelo.climate_clubs import sourcing_members
 from steelo.service_layer.message_bus import MessageBus
 from steelo.utilities.file_output import export_carbon_border_charges_to_csv, export_commodity_allocations_to_csv
 from steelo.utilities.memory_profiling import MemoryTracker
@@ -138,6 +147,12 @@ class GeospatialModel:
             raise ValueError("Country mappings must be configured in Environment for geospatial analysis")
         if bus.env.config is None:
             raise ValueError("config must be set in Environment for geospatial analysis")
+        export_capacity_screen(bus)
+
+        def export_iron_candidates(rows):
+            export_h2_dri_merit_order(bus.env.config.output_dir, rows)
+            export_candidate_screen(bus, rows)
+
         ## Prepare input costs
         geo_config = bus.env.config.geo_config
         indi_master_pg = bus.uow.plant_groups.get("indi")
@@ -332,8 +347,11 @@ class GeospatialModel:
                 minimum_priority_dri_opportunities=required_h2_dri_opportunity_count(bus),
                 h2_dri_quota_candidate_scope=bus.env.config.h2_dri_quota.candidate_scope,
                 minimum_priority_eaf_opportunities=required_eu_eaf_opportunity_count(bus),
+                minimum_primary_steel_opportunities=required_domestic_opportunities(bus),
+                primary_iron_sourcing_iso3=sourcing_members(bus.env.config),
+                primary_iron_global_sourcing=bus.env.config.primary_steel_policy.iron_origin == "any",
                 h2_dri_merit_order_steel_demand_t=regional_steel_demand(bus, int(bus.env.year)),
-                h2_dri_merit_order_sink=lambda rows: export_h2_dri_merit_order(bus.env.config.output_dir, rows),
+                h2_dri_merit_order_sink=export_iron_candidates,
             )
         )
         # A quota that begins in year T must start construction in T minus the
@@ -341,6 +359,7 @@ class GeospatialModel:
         # provide the current year's NPV-ranked candidate pool.
         force_h2_dri_capacity(bus)
         force_eu_eaf_capacity(bus)
+        procure_domestic_capacity(bus)
         step_time = time.time() - step_start
         logger.info(f"operation=geo_identify_opportunities year={bus.env.year} duration_s={step_time:.3f}")
 
@@ -493,6 +512,7 @@ class AllocationModel:
         # Tests stub the solved LP with plain dicts; only a real Allocations carries charges to summarise
         if isinstance(trade_lp_allocations, Allocations):
             log_carbon_border_outcomes(trade_lp_allocations, int(bus.env.year))
+            export_primary_steel_policy(trade_lp, bus, int(bus.env.year))
 
         # Disaggregation: Convert clustered allocations back to individual furnace groups
         # Use explicit True check to avoid MagicMock truthy values in tests
@@ -527,6 +547,9 @@ class AllocationModel:
                 commodities=trade_lp.commodities,
             )
             logger.info("[DISAGGREGATION] CommodityAllocations created")
+
+        if isinstance(trade_lp_allocations, Allocations):
+            audit_final_primary_steel(trade_lp_allocations, bus, int(bus.env.year))
 
         # Post-processing: plotting and CSV export
         postprocess_start = time.time()
@@ -796,6 +819,8 @@ class PlantAgentsModel:
 
         counter = 0  # Track number of commands executed across all plants
 
+        retain_domestic_capacity(bus)
+
         # Step 4: Process each plant group for furnace group decisions.
         # Group-first ordering: sweep every FG's annual P&L into the group treasury BEFORE any plant
         # in the group runs its strategy. This gives all plants in the group equal information about
@@ -857,6 +882,12 @@ class PlantAgentsModel:
                     ):
                         logger.info(
                             f"[PAM] == Skipping FG {fg.furnace_group_id} - Tech: {fg.technology.name}, Capacity: {fg.capacity * T_TO_KT:,.0f} kt, Status: {fg.status}, Product: {fg.technology.product} ==\n"
+                        )
+                        continue
+
+                    if domestic_policy(bus) is not None and getattr(fg, "primary_steel_protected", False):
+                        logger.info(
+                            "operation=primary_steel_retention year=%d fg=%s", bus.env.year, fg.furnace_group_id
                         )
                         continue
 
