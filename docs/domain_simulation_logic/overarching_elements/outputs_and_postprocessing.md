@@ -345,6 +345,203 @@ production.
 
 ---
 
+## Global and European scenario emissions matrices
+
+```bash
+MPLBACKEND=Agg python -m steelo.adapters.dataprocessing.postprocessing.scenario_emissions_matrices cluster/results_11_23 --reuse
+```
+
+This writes two 300 dpi PNG matrices and annual CSV data to
+`analysis/emissions_scenario_matrices/` for the 16 main `std/master_input_0..15`
+runs, 2030–2060. Additional no-CBAM runs are not substituted. Annual totals use
+RS-inspired direct GHG emissions only, counted once per furnace/year, summing
+ironmaking and steelmaking, including secondary steelmaking. The total figure
+has separate global and EU scales; the EU scale is uniform within each 2×2
+scenario quadrant to retain detail.
+
+The total and intensity matrices use direct emissions only. Electricity and other indirect
+emissions are excluded; recorded negative direct values are retained. Raw
+direct/indirect scopes and explicitly named `direct_indirect_*` comparison
+columns remain in the CSVs, while headline total/intensity columns match the
+direct-only plots. Separately cached scope data allow `--reuse` to change the
+published accounting without rerunning simulations or trade tracing.
+
+Primary-steel intensity carries direct ironmaking emissions through realised
+intermediate flows to the steelmaking site, including foreign ironmaking for
+European steel. Mixed primary/secondary steel output and conversion emissions
+are apportioned by metallic-input mass, consistent with the production plots.
+This attribution is distinct from the policy's BOM-equivalent quota measure.
+Intensity below 0.1 Mt/a of primary production is undefined, shown as crosses.
+The routine checks shipment/production reconciliation and global iron-stage
+emissions conservation. Definitions, coverage fields and source paths are
+exported alongside the figures. `--reuse` caches unchanged per-run results.
+
+For regional intensities, run:
+
+```bash
+MPLBACKEND=Agg python -m steelo.adapters.dataprocessing.postprocessing.regional_steel_emissions_matrices cluster/results_11_23 --reuse
+```
+
+This adds regional all-steel, primary-steel and secondary-steel intensity
+matrices to the same output directory. Each scenario shows 12 regions from
+2030 to 2060: EU is the fixed EU27+EFTA+UK scope, Rest of Europe contains the
+remaining model-Europe countries, and the other 10 model regions are retained.
+Colours and line styles are consistent between figures; Oceania uses a solid
+magenta line with diamonds and Subsaharan Africa a dotted grey line with crosses.
+Numerators and denominators
+are summed before division, giving production-weighted means. Imported
+direct ironmaking emissions follow the steelmaking destination for all/primary steel;
+secondary steel receives the scrap-derived share of direct conversion emissions and
+no prior-life ironmaking burden. Primary and secondary shares include mixed
+furnaces, rather than classifying all EAF output as secondary. The routine
+checks that primary plus secondary reproduce total output and emissions and
+that regional sums conserve global model emissions. Annual and decadal data,
+region membership and a methodology note accompany the 300 dpi PNGs.
+
+The same command also adds
+`annual_direct_emissions_regional_stacked_scenario_matrix.png`: one stacked bar
+for each of 2030, 2040, 2050 and 2060 in each scenario panel. These totals assign
+emissions to the emitting region, matching the global/EU annual-total figure;
+they do not move imported ironmaking emissions to the steelmaking destination.
+Negative regional values are stacked below zero, with net global totals shown
+as black diamonds and numeric labels. Site-based annual and decadal tables are
+exported as `regional_direct_emissions_annual.csv` and
+`regional_direct_emissions_decadal.csv`.
+
+## Average iron-supply cost frontiers
+
+```bash
+MPLBACKEND=Agg python -m steelo.adapters.dataprocessing.postprocessing.combined_iron_cost_frontiers cluster/results_11_23 --master-excel /path/to/master_input_v3_1.xlsx --reuse
+```
+
+This adds `combined_average_iron_cost_frontiers.png` and its summary/physical-flow
+CSVs to `analysis/combined_cost_frontiers/`, using the existing run manifest.
+The 2050/2060 curves average recorded source-plant production cost, outbound
+transport and recorded CBAM over the full eligible volume supplied to European
+steelworks. Four curves distinguish EU/global sourcing and any-primary/H₂-DRI
+policies. The exact master workbook hash is checked before extracting transport
+costs. All applicable import CBAM is included, including residual H₂ emissions.
+A fifth line (alpha 0.5) subtracts recorded CBAM from the same global any-primary
+portfolio, holding plants, volumes and dispatch fixed. It is an accounting
+comparison rather than a simulation with CBAM disabled.
+No downstream steelmaking energy or NPV support is added. The trade allocation
+cost is not added because it includes destination conversion energy and source
+carbon costs already represented elsewhere. The result is an average reported
+cost per physical tonne of iron, not a transaction price or globally optimised
+investment frontier. Quota shortfalls are shown as hollow markers. Component
+averages, actual supplied volumes, source/destination arcs and definitions are
+exported alongside the 300 dpi PNG. The general figure index is also refreshed.
+
+## European scenario production and trade comparisons
+
+`analyse-europe-scenarios RESULTS_DIR --master-excel MASTER.xlsx` compares completed
+runs in the scenario directory. Production matrices show 2040, 2050 and 2060;
+capacity portfolios and net import/export balances show 2030, 2040, 2050 and 2060.
+The `--production-years`, `--portfolio-years` and `--trade-years` options override
+these defaults. World scenario cost and emissions matrices also include 2060 by
+default (`analyse-world-scenarios --matrix-years ...`). The runs must contain the
+requested years; the analysis does not extend the simulation itself.
+
+Steel imports and exports are apportioned using the **source furnace's metallic
+input mix in the same year**: secondary share = scrap / all metallic inputs;
+primary share = the remainder. A flow from a furnace using 30% scrap is recorded
+as 30% secondary steel and 70% primary steel. This assumes all customers receive
+the furnace's average mix; it is an estimate rather than physical tracing of
+individual tonnes. EAF production can therefore contain both origins.
+
+Net trade and partner plots show primary steel in grey and secondary steel in
+light grey. Missing source furnaces or metallic input data appear as explicitly
+labelled unknown origin. The trade CSVs retain `commodity=steel` and add a
+`steel_origin` column (`primary`, `secondary`, `unknown`, or `not_applicable` for
+other commodities). Sum across origins to recover the original total steel
+imports, exports and net imports. Partner plot years still default to 2050 and
+can be changed with `--partner-year 2060`.
+
+The annual primary-iron self-sufficiency chart also compares primary steel
+produced within the region (including steel made from imported iron intermediates)
+and primary steel available to meet regional demand. The latter is regional
+primary steel production **plus finished primary-steel imports minus finished
+primary-steel exports**, divided by regional steel demand. Imported intermediates
+are already reflected in regional steel production and are not added again.
+All three curves use the same 0–100% scale; the accompanying CSV retains actual
+Mt volumes and uncapped ratios, including production surpluses. Missing trade
+data or steel trade of unknown origin leaves the net-supply curve unavailable
+for the affected scenario and year.
+
+`analyse-world-scenarios RESULTS_DIR` also writes
+`world_scenario_analysis/global_iron_production_by_technology_scenario_matrix.png`
+and its companion `global_iron_production_by_technology.csv`. The 4×4 scenario
+matrix shows annual stacked bars of physical iron production in Mt/a, using
+every available simulation year and a common vertical scale. DRI is split by
+reductant, technology variants such as CCS are retained, and CCS routes are
+hatched, and DRI+ESF uses distinct shades. The CSV contains tonnes, Mt, production shares and furnace
+counts by year and technology/reductant. Each furnace-year is counted once
+across its repeated feedstock rows; steel production is excluded.
+
+---
+
+## Green H₂-DRI investment-support frontiers
+
+For existing EU-only/global quota runs with saved comparison analyses, run:
+
+```bash
+python -m steelo.adapters.dataprocessing.postprocessing.h2_dri_green_frontiers cluster/results_h2_new
+```
+
+This writes `analysis/green_frontiers/` with average, interval-marginal and total
+annualised investment-support plots for 2050/2060 at 2%, 5%, 10%, 15%, 20% and 30%
+of EU+EFTA+UK steel demand. Both green sourcing options use the same quota-run
+demand denominator. The frontier integrates baseline H₂-DRI investment NPV gaps
+in cost order, permitting a fractional last project. Separate realised-cost plots
+compare iron-plant and receiving-EAF portfolio costs with the saved vanilla
+references. CSVs retain the numeric results, run paths and delivered volumes.
+
+These are indicative **ironmaking investment-support** frontiers, not complete
+system-cost or delivered-steel subsidy frontiers. The static site portfolios
+differ from the actual investment vintages. Receiving-EAF averages cover whole
+plants with mixed charges. Full assumptions and limitations are saved alongside
+the charts in `methodology.txt`. `--shares` and `--years` override the defaults.
+
+To calculate additional annual costs from the actual forced-quota runs against
+an explicit no-quota simulation:
+
+```bash
+python -m steelo.adapters.dataprocessing.postprocessing.h2_dri_actual_cost_frontiers \
+  cluster/results_h2_new --baseline-run cluster/results_h2/master_input_1
+```
+
+The outputs in `analysis/actual_cost_frontiers/` use actual production ledgers and
+shipments. Average additional cost is the difference in consolidated annual
+chain cost divided by additional H₂-derived steel-equivalent delivered to
+European steelworks. Global and EU-consumption-attributed costs are reported
+separately. Upstream material, energy and carbon charges already embedded in
+steel costs are counted once; missing upstream fixed, financing and secondary
+output adjustments follow the physical iron flows. Global totals include idle
+active-furnace fixed/debt costs. Final steel freight is excluded because the
+saved LP allocation coefficient also contains carbon charges and willingness
+to pay. The accounting boundary is the steel gate.
+
+These are annual model-accounting costs with reported financing payments, not
+fully levelised economic resource costs or subsidy requirements. Both global
+and regional final demand must match the baseline. The curves retain negative
+and non-monotonic cost differences caused by the observed fleet/dispatch
+outcomes. The detailed CSV includes actual delivery and the fraction attributed
+to European final consumption; supplying European steelworks does not ensure
+that all subsequent steel is consumed in Europe. `sources.json` records the
+baseline, quota runs and vanilla prices; those prices do not enter the new
+additional-cost formula.
+
+The routine also exports three `*_eu_consumption_only.png` figures (average,
+marginal and annual cost), showing only the EU-consumption row for 2050 and
+2060 at 300 dpi. These use the same underlying numbers as the full figures.
+The reference is the complete no-quota supply mix, rather than an isolated
+secondary-steel technology. A USD/t value normalised by additional H₂-derived
+steel-equivalent is distinct from the change per tonne of total European
+steel demand; for example, at a 10% achieved quota the latter is one tenth
+of the average additional cost shown on the frontier.
+
+---
+
 ## Geospatial statistics: LCOE and LCOH files
 
 Five files hold the power and hydrogen prices of every simulation year, one file each, under `output/data/`:
@@ -465,3 +662,80 @@ Both entry points, `run_simulation` and the Django/Electron app, write two files
 - `preparation_metadata.json` — where the run's data came from. Both writers record `preparation_time`, `cache_used`, `master_excel` (the workbook's path; null for an app run without a ready data preparation), `made_in` (`cli` or `app`) and `master_source` (`default` for the packaged master, else `custom`). A CLI run adds `cached_from` on a cache hit, or `preparation_duration`, `files_prepared` and `temp_prep_dir` when it prepared the data, and its `demand_scenario` and `scrap_scenario`. An app run adds `cached_from` (its preparation's data folder), `master_name` and `preparation_name`; its scenarios are recorded only in `simulation_config.json`.
 
 This makes app runs and CLI runs leave the same on-disk shape, simplifying downstream analysis tooling that walks output directories regardless of how the run was started.
+
+### Static figure resolution
+
+Scenario postprocessing and H2-DRI analysis routines export static figures as PNG at 300 dpi for insertion into Word and paper drafts. Figures are rendered at this resolution from the underlying data; existing low-resolution images must be regenerated to benefit. Annual greenfield GIF animations retain their smaller frame resolution.
+
+### Asymmetric CBAM comparison matrices
+
+`python -m steelo.adapters.dataprocessing.postprocessing.cbam_scenario_comparison cluster/results_10_15`
+compares the complete `minusCBAM` and `400USD` runs for scenarios 1, 3, 9 and 11 using the standard European production, trade and primary-supply accounting. Outputs go to `cbam_comparison/no_cbam/` and `cbam_comparison/with_cbam/`, each containing the production heatmaps, net-trade matrix and primary-iron self-sufficiency matrix. The 2×2 layout matches the lower-right quadrant of the standard matrix: EC-WS and ECS-WS above EC-W and ECS-W. Production colour scales and trade limits are shared across variants; stored CO2 and ore are excluded from trade figures. All figures are 300 dpi PNGs. The comparison folder also contains production differences (CBAM minus no CBAM), paired trade bars, an overlaid primary-supply comparison, source metadata and a short guide. Use `--reuse-tables` to redraw these figures from their generated CSVs.
+
+The cluster-local `cluster/results_10_15/analyse_cbam_comparison.py` calls this routine after its existing detailed import and capacity analysis, and exports its original comparison figures at 300 dpi as well.
+
+## Annual-equivalent forced-project support frontiers
+
+The combined support plots use annual equivalents, replacing cumulative additions
+of retired and replacement generations. Regenerate from the existing source ledgers:
+
+```bash
+MPLBACKEND=Agg python -m steelo.adapters.dataprocessing.postprocessing.annualized_support_frontiers \
+  cluster/results_11_23 \
+  --master-excel ~/.steelo/data_cache/master-input-v3.0.0/master_input_v3_1.xlsx
+```
+
+The full `scenario_story_analysis` routine calls this step automatically and
+finds a matching workbook in the local data cache; the standalone command accepts
+an explicit path. The SHA256 must match the run manifest.
+
+For each project, the recorded investment-date gap `G=max(0,-NPV)` is converted
+to a constant annual operating payment `A=G/sum((1+r)^(-(L+t)), t=1..n)`.
+Here `r` is that country's technology-specific **cost of equity** (the model's
+NPV discount rate, not WACC), `L` the construction lag and `n` the configured
+operating lifetime. The first payment has discount exponent `L+1`, matching the
+NPV cash-flow timing. At a snapshot, annual payments are summed only for projects
+in an operating fleet status and within `start <= year < start+n`. Closed,
+expired, future and construction cohorts are excluded. These are full-year
+forecast equivalents; closures within a year are not prorated.
+
+Four plots show combined and ironmaking-only support in USD billion/year and in
+USD per achieved qualifying steel-equivalent tonne. Any-primary denominators are
+credited primary steel made in Europe; hydrogen denominators are eligible iron
+deliveries divided by the configured iron/steel ratio. These remain different
+policy services. Full forced-project support is counted, including buffer
+capacity and production for other destinations; support is not allocated only
+to EU-delivered output. The USD/t support figures are separate from delivered
+iron costs and must not simply be added to them.
+
+`annualized_project_support_ledger.csv` records rates, timing, support terms and
+annual payments. Snapshot and annual summary CSVs add explicitly named
+`annualized_*` columns, while retaining the original cumulative NPV columns.
+The original cumulative plots are in `cumulative_archive/`; old figure URLs
+now display their annual-equivalent replacements. These are indicative payments
+that close forecast project NPVs, not observed subsidies or complete policy
+costs: retained-existing-plant support and realised-loss adjustments are absent.
+
+## New H2-DRI sourcing sensitivity comparisons
+
+```bash
+MPLBACKEND=Agg python -m steelo.adapters.dataprocessing.postprocessing.h2_dri_diversification_comparison \
+  cluster/results_11_23 \
+  --master-excel ~/.steelo/data_cache/master-input-v3.0.0/master_input_v3_1.xlsx
+```
+
+Writes 300 dpi country-origin, delivered-cost, annual-equivalent-support and
+support-per-tonne comparisons to `analysis/h2_dri_diversification_comparison/`,
+with a gallery, run manifest, raw new-run cost/project ledgers, differences and
+an annual country-cap audit. Original costs and annual support come from the
+combined frontier tables, which must be generated first.
+
+The November 25 `div-h2dri_0pxx` runs set `candidate_scope=eu`, so the current
+comparison explicitly labels them **EU diversified**, alongside original EU
+and China-sourcing global cases. They do not identify the premium for diversifying
+global production away from China. Country caps are audited over every year
+2035–2060, with actual physical EU deliveries as the denominator. The manifest
+records model-source changes as well as workbook hashes. Quota fulfilment,
+cap activity and configuration differences must accompany causal interpretation.
+The original four-curve routine excludes these sensitivity folders from its
+experiment grid, avoiding duplicate EU observations.
