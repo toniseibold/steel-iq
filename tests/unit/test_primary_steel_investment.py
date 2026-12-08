@@ -10,6 +10,7 @@ from steelo.primary_iron.investment import (
     retain_domestic_capacity,
 )
 from steelo.primary_iron.policy_config import PrimarySteelPolicyConfig
+from steelo.domain.quota_project_sizing import QuotaProjectSizing
 
 
 def feed(charge, output, ratio=1, maximum=1):
@@ -242,6 +243,7 @@ def test_eu_candidates_survive_negative_npv_global_filter_and_use_construction_y
         active_statuses=["operating"],
         priority_dri_iso3=frozenset({"DEU"}),
         minimum_primary_steel_opportunities=1,
+        flexible_quota_project_sizing=True,
         primary_iron_sourcing_iso3=frozenset({"DEU", "AUS"}) if partner_origin else None,
         primary_iron_global_sourcing=global_origin,
         dynamic_feedstocks={},
@@ -259,6 +261,8 @@ def test_eu_candidates_survive_negative_npv_global_filter_and_use_construction_y
 
     def npvs(**kwargs):
         valuations.append(kwargs)
+        if (sizes := kwargs.get("quota_project_sizes")) is not None:
+            sizes["iron", (50.0, 10.0, origin), "BF"] = QuotaProjectSizing(2036, 4, -15)
         return {"iron": {(50.0, 10.0, origin): {"DRI": -2e6, "BF": -1e6}}}
 
     monkeypatch.setattr(calculate_costs, "calculate_business_opportunity_npvs", npvs)
@@ -272,6 +276,10 @@ def test_eu_candidates_survive_negative_npv_global_filter_and_use_construction_y
     command = method(PlantGroup(plant_group_id="indi", plants=[]), **inputs)
     assert len(command.new_plants) == 2
     assert {p.furnace_groups[0].primary_steel_candidate_year for p in command.new_plants} == {2036}
+    assert [p.furnace_groups[0].quota_project_sizing for p in command.new_plants] == [
+        None,
+        QuotaProjectSizing(2036, 4, -15),
+    ]
     assert {g["technology_name"] for g in generated} == {"DRI", "BF"}
     assert calls[-1]["best_locations_subset"] == {
         "iron": inputs["locations"]["iron"]
@@ -291,6 +299,49 @@ def test_adjustable_quota_changes_capacity_requirement(tmp_path):
     assert capacity_plan(b, 2040)["covered_t"] == pytest.approx(20)
     b.env.config.primary_steel_policy.demand_share = 0.05
     assert capacity_plan(b, 2040)["covered_t"] == pytest.approx(5)
+
+
+@pytest.mark.parametrize("storage_headroom,expected", [(3_000_000, "bf"), (2_600_000, "moe")])
+def test_buffered_quota_revalues_an_upsized_project_and_checks_storage(tmp_path, storage_headroom, expected):
+    bfs = [
+        plant(name, tech="BF+CCS", capacity=2.5e6, status="considered", candidate=True, output="pig_iron", npv=-1.5e9)
+        for name in ("bf", "bf-alt")
+    ]
+    moe = plant("moe", tech="MOE", capacity=2.5e6, status="considered", candidate=True, npv=-2.86e9)
+    eaf = plant("eaf", product="steel", tech="EAF", lat=52, capacity=10e6)
+    ratios = {"pig_iron": 1.113417, "hbi_high": 1.04}
+    eaf.furnace_groups[0].effective_primary_feedstocks = [feed(k, "steel", ratio) for k, ratio in ratios.items()]
+    b = bus(tmp_path, [*bfs, moe, eaf], share=0.02)
+    b.env.config.capacity_limit = 0.95
+    b.env.config.flexible_quota_project_sizing = True
+    b.env.config.primary_steel_policy.overbuild_margin = 0.05
+    b.uow.repository.demand_centers.list()[0].demand_by_year[2040] = 110e6
+    b.env.get_co2_need = lambda tech, cap, _: cap if tech.name == "BF+CCS" else 0
+    b.env.get_co2_headroom = lambda *_: storage_headroom
+    b.env.get_bom_from_avg_boms = lambda _, tech, cap, reductant: ({"nameplate": cap}, 0.8, reductant, {})
+    for candidate in [*bfs, moe]:
+        fg = candidate.furnace_groups[0]
+        fg.energy_costs = {}
+        fg.quota_project_sizing = QuotaProjectSizing(2036, 500_000, -500)
+
+    procure_domestic_capacity(b)
+
+    projects = pd.read_csv(tmp_path / "data/primary_steel_policy/capacity_projects_2036.csv")
+    chosen = projects.iloc[0]
+    assert len(projects) == 1
+    assert chosen.technology == ("BF+CCS" if expected == "bf" else "MOE")
+    ratio = ratios["pig_iron" if expected == "bf" else "hbi_high"]
+    capacity = 2.31e6 * ratio / 0.95
+    base_npv = -1.5e9 if expected == "bf" else -2.86e9
+    assert chosen.capacity_t == pytest.approx(capacity)
+    assert chosen.baseline_npv_usd == pytest.approx(base_npv - 500 * (capacity - 2.5e6))
+    furnace = next(p.furnace_groups[0] for p in [*bfs, moe] if p.plant_id == chosen.plant_id)
+    assert furnace.status == "construction"
+    assert furnace.bill_of_materials["nameplate"] == pytest.approx(capacity)
+    plan = pd.read_csv(tmp_path / "data/primary_steel_policy/capacity_plan_2036.csv").iloc[0]
+    assert plan.required_primary_steel_t == pytest.approx(2.2e6)
+    assert plan.planning_target_primary_steel_t == pytest.approx(2.31e6)
+    assert plan.planned_primary_steel_t == pytest.approx(2.31e6)
 
 
 @pytest.mark.parametrize("share", [0.2, 0.5, 0.75, 1.0])

@@ -128,7 +128,7 @@ options:
                         runs; you must follow the terms of your license.
 ```
 
-Gurobi is commercial software that this project does not license. Selecting `--optimization-solver gurobi` prints a license reminder. You need your own Gurobi license and must use it as its license agreement allows (for example, an academic license is not valid for commercial use). Install `gurobipy` with `uv sync --extra gurobi`.
+Gurobi is commercial software that this project does not license. Selecting `--optimization-solver gurobi` prints a license reminder. You need your own Gurobi license and must use it as its license agreement allows (for example, an academic license is not valid for commercial use). `gurobipy` is installed by a standard `uv sync`; `uv sync --extra gurobi` remains supported.
 
 Every run writes to a fresh `sim_<timestamp>/` directory under `--output-dir` (default `$STEELO_HOME/output`), also linked as `latest` in that output directory and as `$STEELO_HOME/output_latest`.
 
@@ -571,6 +571,96 @@ assessment are subsequent implementation stages.
 This feature is separate from `--enable-eu-h2-dri-quota`, which explicitly forces
 H2 investment and enforces an H2 delivery floor.
 
+## Carbon-price sensitivity without editing Excel
+
+Append `--carbon-price-target 200` or `--carbon-price-target 600` to any
+`run_simulation` command, including arguments passed to `cluster/run_simulation.sbatch`:
+
+```bash
+run_simulation --master-excel /path/to/master_input.xlsx --carbon-price-target 200
+run_simulation --master-excel /path/to/master_input.xlsx --carbon-price-target 600
+```
+
+This replaces existing positive carbon-price trajectories with **60 USD/tCO2 in
+2025, rising linearly to the target in 2050, then staying flat**. The anchor years
+are independent of simulation duration: a 2025–2040 test uses the same trajectory
+as a full 2025–2060 run. Annual prices are also filled through the target year
+for forward investment valuation, even when the simulation ends earlier.
+
+The workbook still determines which countries price carbon. Only country/bloc
+series with a positive price at some point from the ramp's start year onward
+are replaced. Entirely zero, empty and missing schedules remain unchanged;
+this does not introduce carbon pricing in previously unpriced countries.
+For eligible series, the override replaces the future path including any
+initial zero years or later phase-out. Prices before the ramp start are retained.
+Positive bloc rows (EU, OECD, etc.) are updated too, so common-price CBAM uses
+the same sensitivity as national investment and operating costs. Existing CBAM
+membership and activation dates are unchanged. Climate clubs, when used,
+subsequently inherit the updated EU trajectory.
+
+Optional controls are `--carbon-price-start` (default 60),
+`--carbon-price-start-year` (2025), and `--carbon-price-target-year` (2050).
+They take effect when `--carbon-price-target` is supplied. Without a target,
+the workbook trajectories apply exactly as before.
+
+The override runs after inputs load for both cached and fresh preparations;
+Excel files and shared prepared data are unchanged, so no `--force-refresh`
+is needed for this sensitivity. Each run saves the settings under
+`carbon_price_path` in `simulation_config.json` and the modified effective
+country/bloc schedules in `data/carbon_price_override.csv`.
+
+## Diversified H2-DRI sourcing
+
+Add `--diversify-eu-h2-dri-supply` to an H2-DRI quota run, for example:
+
+```bash
+run_simulation --master-excel /path/to/master_input.xlsx \
+  --enable-eu-h2-dri-quota \
+  --eu-h2-dri-quota-share 0.30 \
+  --eu-h2-dri-quota-start-year 2035 \
+  --eu-h2-dri-candidate-scope global \
+  --diversify-eu-h2-dri-supply
+```
+
+The flag is disabled by default and requires `--enable-eu-h2-dri-quota`.
+It caps each origin country's annual H2-DRI/HBI deliveries to EU+EFTA+UK EAFs
+at **max(5 Mt/year, 25% of actual eligible deliveries)**, summed across all
+plants, grades and European destinations. The denominator is physical iron,
+not steel-equivalent demand or the requested quota. EU origin countries also
+count individually. Production sold elsewhere is unrestricted by this cap.
+At a 2.5 Mt/year target one country can supply everything; a 30 Mt/year
+portfolio permits at most 7.5 Mt/year from each country.
+
+The plant-agent opportunity selection reserves hydrogen-specific NPV candidates
+in every eligible country before global truncation. Capacity procurement credits
+existing operating/under-construction supply only up to each country's allowance,
+then selects whole new projects to maximise quota coverage and minimise the sum
+of `max(0, -project NPV)`. Equal-support portfolios prefer fewer projects and
+higher NPVs. This is optimal within the available candidate pool, not a claim of
+an exhaustive global site search or a minimum delivered-cost portfolio. NPVs
+retain the existing baseline market valuation; they are not EU export-contract
+valuations including destination-specific CBAM.
+
+Planning uses the future quota volume and scales both the target and the country
+allowance by the existing utilisation/overbuild factor. A plant can be built
+larger than its credited EU supply and sell the remainder elsewhere. Existing
+asset lifetimes remain binding. If countries/candidates are insufficient,
+the capacity plan reports a country-capped shortfall; the annual delivery quota
+remains binding and can make the trade problem infeasible.
+
+Annual trade optimisation enforces the cap against **actual deliveries**, including
+volumes above the quota. When the quota is at least 20 Mt/year the country cap is
+linear. Below that threshold, if source capacity can exceed 5 Mt/year, one binary
+variable represents the exact maximum of the absolute and percentage allowances;
+HiGHS automatically uses its MIP solver. Gurobi also supports this formulation.
+
+Settings are saved in `simulation_config.json` as
+`h2_dri_quota.diversify_supply`. `data/h2_dri_quota/capacity_plan.csv` records
+the diversification setting and the quota-based physical country allowance.
+The existing `forced_projects.csv` records selected countries and project NPVs;
+`remaining_shortfall_t` is country-capped eligible nameplate, whereas
+`forced_nameplate_t` records whole plants' actual nameplate capacity.
+
 ## EU primary-steel security policy
 
 To activate the production requirement (rather than only its diagnostic):
@@ -602,6 +692,18 @@ diagnostic's `--eu-primary-iron-per-steel` conversion.
   primary-derived steel. This is a soft constraint: impossible or sufficiently
   expensive compliance can produce a reported shortfall. The penalty is separate
   from the existing unmet-demand and minimum-utilization penalties.
+- `--eu-primary-steel-overbuild-margin 0.05`: plan for 105% of the qualifying
+  steel target. The trade constraint still uses the requested quota. The
+  any-primary planning margin defaults to zero for both origin settings.
+- `--eu-quota-overbuild-margin 0.05`: set the same planning margin for either
+  quota family. This overrides `--eu-primary-steel-overbuild-margin` and
+  `--eu-h2-dri-overbuild-margin`.
+- `--flexible-quota-project-sizing`: allow each quota planner to enlarge up to
+  one new ironmaking and one new steelmaking project per planning decision.
+  An enlargement can cover the remaining capacity gap up to 20% above the
+  standard project size (3.0 Mt/year at the default 2.5 Mt/year). Projects are
+  revalued at the chosen size. Larger gaps can still require another whole
+  project.
 
 The share/start/ramp flags are aliases of the corresponding
 `--eu-primary-iron-*` flags, so enabling both assessment and policy uses the same
@@ -667,10 +769,12 @@ Additional outputs in both sourcing modes:
   switching, with target years and unchanged retirement dates. `reductant` is the
   projected target-year route; `current_reductant` records the route observed
   when planning.
-- `capacity_plan_YEAR.csv`: future target, coverage before/after procurement,
-  residual capacity shortfall and indicative support.
+- `capacity_plan_YEAR.csv`: future trade requirement, buffered planning target,
+  coverage before and after procurement, remaining planning shortfall and
+  indicative support.
 - `capacity_projects_YEAR.csv`: selected technology, reductant, location,
-  commissioning year, baseline NPV and indicative support for each new project.
+  commissioning year, final nameplate capacity, baseline NPV and indicative
+  support for each new project.
 
 The adjustable share remains `--eu-primary-steel-share` (default `0.10`). No new
 flag is needed for capacity planning. For a 25% floor use

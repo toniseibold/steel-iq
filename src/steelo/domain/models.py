@@ -41,6 +41,7 @@ from steelo.domain.calculate_costs import (
 )
 from steelo.utilities.utils import normalize_name
 from steelo.domain.carbon_cost import CarbonCost, CarbonCostService
+from steelo.domain.quota_project_sizing import QuotaProjectSizing
 from steelo.domain import diagnostics as diag
 from steelo.utilities.utils import merge_two_dictionaries
 from steelo.utilities import energy_trace
@@ -1231,6 +1232,7 @@ class FurnaceGroup:
         self.h2_dri_quota_eaf_candidate: bool = False
         self.primary_steel_protected: bool = False
         self.primary_steel_candidate_year: int | None = None
+        self.quota_project_sizing: QuotaProjectSizing | None = None
         self.cost_breakdown_keys = cost_breakdown_keys
         self.carbon_breakdown_keys = carbon_breakdown_keys
         self.allocated_volumes = allocated_volumes
@@ -6671,12 +6673,14 @@ class PlantGroup:
         priority_dri_iso3: frozenset[str] = frozenset(),
         minimum_priority_dri_opportunities: int = 0,
         h2_dri_quota_candidate_scope: str = "eu",
+        h2_dri_quota_diversify_supply: bool = False,
         minimum_priority_eaf_opportunities: int = 0,
         minimum_primary_steel_opportunities: int = 0,
         primary_iron_sourcing_iso3: frozenset[str] | None = None,
         primary_iron_global_sourcing: bool = False,
         h2_dri_merit_order_steel_demand_t: float | None = None,
         h2_dri_merit_order_sink: Callable[[list[dict[str, object]]], None] | None = None,
+        flexible_quota_project_sizing: bool = False,
     ) -> commands.Command:
         """
         Identifies new business opportunities for plants at given locations with specific technologies.
@@ -6888,6 +6892,7 @@ class PlantGroup:
         quota_h2_cost_data: dict[str, dict[tuple[float, float, str], dict[str, dict[str, Any]]]] = {"iron": {}}
         quota_eaf_npvs: dict[str, dict[tuple[float, float, str], dict[str, float]]] = {"steel": {}}
         quota_eaf_cost_data: dict[str, dict[tuple[float, float, str], dict[str, dict[str, Any]]]] = {"steel": {}}
+        quota_project_sizes = {} if flexible_quota_project_sizing else None
         if h2_dri_merit_order_sink is not None and h2_dri_merit_order_steel_demand_t is not None:
             dri_allowed = any(str(tech).casefold() == "dri" for tech in product_to_tech.get("iron", []))
             scope_locations = {
@@ -7007,6 +7012,7 @@ class PlantGroup:
                     construction_time=construction_time,
                     equity_share=equity_share,
                     increase_sizing_query=increase_sizing_query,
+                    quota_project_sizes=quota_project_sizes,
                 )
         # The ordinary site sampler may contain too few European EAFs to make
         # the quota physically feasible.  Evaluate all scoped EAF locations in
@@ -7053,6 +7059,7 @@ class PlantGroup:
                     construction_time=construction_time,
                     equity_share=equity_share,
                     increase_sizing_query=increase_sizing_query,
+                    quota_project_sizes=quota_project_sizes,
                 )
         # G1 CO2 storage gate: drop CCS techs per (iso3, tech) when annual need exceeds
         # country headroom at the opportunity's operating-start lookup year.
@@ -7109,7 +7116,15 @@ class PlantGroup:
                     if str(tech).casefold() == "dri" and math.isfinite(float(npv))
                 ),
                 reverse=True,
-            )[:minimum_priority_dri_opportunities]
+            )
+            if h2_dri_quota_diversify_supply:
+                # Reserve the best N sites in EACH country before global NPV
+                # truncation, so the portfolio selector can diversify supply.
+                from steelo.h2_dri_quota.policy import reserve_country_candidates
+
+                ranked_h2 = reserve_country_candidates(ranked_h2, minimum_priority_dri_opportunities)
+            else:
+                ranked_h2 = ranked_h2[:minimum_priority_dri_opportunities]
             for npv, product, site_id, tech in ranked_h2:
                 top_business_opportunities.setdefault(product, {}).setdefault(site_id, {})[tech] = npv
                 cost_data.setdefault(product, {}).setdefault(site_id, {})[tech] = quota_h2_cost_data[product][site_id][
@@ -7188,12 +7203,20 @@ class PlantGroup:
                         quota_fg.h2_dri_quota_candidate = True
                     if (product, site_id, tech) in quota_eaf_keys:
                         new_plant.furnace_groups[0].h2_dri_quota_eaf_candidate = True
+                    if quota_project_sizes and (
+                        (product, site_id, tech) in quota_h2_keys or (product, site_id, tech) in quota_eaf_keys
+                    ):
+                        new_plant.furnace_groups[0].quota_project_sizing = quota_project_sizes.get(
+                            (product, site_id, tech)
+                        )
                     all_plant_ids.append(new_plant.plant_id)
                     new_plants.append(new_plant)
         # Domestic-security projects must survive global commercial NPV filtering.
         # Revalue for construction now (no consideration delay), using the same
         # country carbon prices and year-wise reductant optimization as PAM.
         if minimum_primary_steel_opportunities > 0:
+            if quota_project_sizes is not None:
+                quota_project_sizes.clear()
             primary_cost_data = prepare_cost_data_for_business_opportunity(
                 product_to_tech=get_list_of_allowed_techs_for_target_year(
                     allowed_techs, tech_to_product, Year(current_year)
@@ -7244,6 +7267,7 @@ class PlantGroup:
                 construction_time=construction_time,
                 equity_share=equity_share,
                 increase_sizing_query=increase_sizing_query,
+                quota_project_sizes=quota_project_sizes,
             )
             # Retain a pool for every technology: a high-ranked BF must not
             # crowd out DRI when no compatible BOF will survive at commissioning.
@@ -7277,6 +7301,10 @@ class PlantGroup:
                             derive_geo_unit=derive_geo_unit,
                         )
                         new_plant.furnace_groups[0].primary_steel_candidate_year = int(current_year)
+                        if quota_project_sizes:
+                            new_plant.furnace_groups[0].quota_project_sizing = quota_project_sizes.get(
+                                (product, site_id, tech)
+                            )
                         all_plant_ids.append(new_plant.plant_id)
                         new_plants.append(new_plant)
         candidate_stats["new_plants_created"] = len(new_plants)

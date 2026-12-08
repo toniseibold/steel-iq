@@ -6,6 +6,7 @@ import os
 import sys
 import argparse
 from pathlib import Path
+import math
 import logging
 import subprocess
 import shutil
@@ -18,6 +19,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from ..carbon_price import CarbonPricePathConfig
 from ..climate_clubs import ClimateClubConfig, PRESETS
 from ..domain import Year
 from ..domain.constants import END_YEAR_DEFAULT, RANDOM_SEED_DEFAULT, START_YEAR_DEFAULT
@@ -240,6 +242,30 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Rebate the carbon already paid on exports leaving a carbon border region (default: disabled)",
     )
     parser.add_argument(
+        "--carbon-price-target",
+        type=float,
+        default=config_default("carbon_price_path.target_usd_per_t"),
+        help="Override existing positive carbon-price paths with a linear ramp to this USD/tCO2 target (e.g. 200 or 600); default: workbook",
+    )
+    parser.add_argument(
+        "--carbon-price-start",
+        type=float,
+        default=config_default("carbon_price_path.start_usd_per_t"),
+        help="Initial USD/tCO2 for --carbon-price-target (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--carbon-price-start-year",
+        type=int,
+        default=config_default("carbon_price_path.start_year"),
+        help="First ramp year for --carbon-price-target (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--carbon-price-target-year",
+        type=int,
+        default=config_default("carbon_price_path.target_year"),
+        help="Year the carbon-price target is reached; flat afterwards (default: %(default)s)",
+    )
+    parser.add_argument(
         "--enable-eu-h2-dri-quota",
         action="store_true",
         help="Enable the EU27+EFTA+UK hydrogen-DRI production quota (default: disabled)",
@@ -270,6 +296,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "Locations eligible for quota-forced H2-DRI: 'eu' limits the merit order to "
             "EU27+EFTA+UK; 'global' also permits ROW plants supplying European EAFs (default: eu)"
         ),
+    )
+    parser.add_argument(
+        "--diversify-eu-h2-dri-supply",
+        action="store_true",
+        help="Cap each country's EU-bound H2-DRI at max(5 Mt/year, 25%% of eligible deliveries); requires H2-DRI quota",
     )
     parser.add_argument(
         "--optimization-solver",
@@ -307,6 +338,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Require primary-derived steel production in EU+EFTA+UK; exports qualify; apply iron-import CBAM",
     )
     parser.add_argument("--eu-primary-steel-iron-origin", choices=("any", "eu"), default="any")
+    parser.add_argument(
+        "--eu-primary-steel-overbuild-margin",
+        type=float,
+        default=config_default("primary_steel_policy.overbuild_margin"),
+        help="Extra planned qualifying output above the any-primary trade quota, as a fraction (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--eu-quota-overbuild-margin",
+        type=float,
+        help="Set the planning margin for either quota family (overrides the family-specific margin)",
+    )
+    parser.add_argument(
+        "--flexible-quota-project-sizing",
+        action="store_true",
+        help="Allow one new iron project and one new steel project per planning decision to grow by up to 20%%",
+    )
     parser.add_argument(
         "--eu-primary-steel-shortfall-penalty",
         type=float,
@@ -387,6 +434,12 @@ def run_full_simulation() -> None:
     try:
         args = parser.parse_args()
         try:
+            carbon_price_path = CarbonPricePathConfig(
+                target_usd_per_t=args.carbon_price_target,
+                start_usd_per_t=args.carbon_price_start,
+                start_year=args.carbon_price_start_year,
+                target_year=args.carbon_price_target_year,
+            )
             climate_club = ClimateClubConfig(
                 presets=args.climate_club,
                 additional_members=args.climate_club_members,
@@ -409,6 +462,7 @@ def run_full_simulation() -> None:
                 iron_per_steel=args.eu_primary_iron_per_steel,
                 horizon_years=args.eu_primary_iron_horizon_years,
             )
+            shared_margin = args.eu_quota_overbuild_margin
             primary_steel_policy = PrimarySteelPolicyConfig(
                 enabled=args.enable_eu_primary_steel_policy,
                 demand_share=args.eu_primary_iron_share,
@@ -416,6 +470,7 @@ def run_full_simulation() -> None:
                 ramp_years=args.eu_primary_iron_ramp_years,
                 iron_origin=args.eu_primary_steel_iron_origin,
                 shortfall_penalty_usd_per_t=args.eu_primary_steel_shortfall_penalty,
+                overbuild_margin=args.eu_primary_steel_overbuild_margin if shared_margin is None else shared_margin,
             )
         except ValueError as exc:
             parser.error(f"Policy configuration: {exc}")
@@ -424,10 +479,13 @@ def run_full_simulation() -> None:
             parser.error("--credit-validity-years must be a positive number of years")
         if args.credit_validity_years is not None and not args.enable_capacity_policy:
             parser.error("--credit-validity-years requires --enable-capacity-policy")
+        if args.diversify_eu_h2_dri_supply and not args.enable_eu_h2_dri_quota:
+            parser.error("--diversify-eu-h2-dri-supply requires --enable-eu-h2-dri-quota")
         if not 0.0 <= args.eu_h2_dri_quota_share <= 1.0:
             parser.error("--eu-h2-dri-quota-share must be within [0, 1]")
-        if args.eu_h2_dri_overbuild_margin < 0.0:
-            parser.error("--eu-h2-dri-overbuild-margin must be non-negative")
+        h2_margin = args.eu_h2_dri_overbuild_margin if shared_margin is None else shared_margin
+        if not math.isfinite(h2_margin) or h2_margin < 0.0:
+            parser.error("The H2-DRI planning margin must be finite and non-negative")
 
         # Before the home, the cache and the run folder exist, so a wrong name costs nothing
         boa_run_dir = None
@@ -614,17 +672,21 @@ def run_full_simulation() -> None:
 
             config.primary_iron_assessment = primary_iron_assessment
             config.primary_steel_policy = primary_steel_policy
+            config.flexible_quota_project_sizing = args.flexible_quota_project_sizing
             config.climate_club = climate_club
+            config.carbon_price_path = carbon_price_path
             if args.enable_eu_h2_dri_quota:
                 config.h2_dri_quota.enabled = True
                 config.h2_dri_quota.demand_share = args.eu_h2_dri_quota_share
                 config.h2_dri_quota.start_year = args.eu_h2_dri_quota_start_year
-                config.h2_dri_quota.overbuild_margin = args.eu_h2_dri_overbuild_margin
+                config.h2_dri_quota.overbuild_margin = h2_margin
                 config.h2_dri_quota.candidate_scope = args.eu_h2_dri_candidate_scope
+                config.h2_dri_quota.diversify_supply = args.diversify_eu_h2_dri_supply
                 console.print(
                     "[green]EU27+EFTA+UK H2-DRI quota enabled: "
                     f"{args.eu_h2_dri_quota_share:.1%} from {args.eu_h2_dri_quota_start_year}; "
-                    f"candidate scope={args.eu_h2_dri_candidate_scope}[/green]"
+                    f"candidate scope={args.eu_h2_dri_candidate_scope}; "
+                    f"diversified supply={args.diversify_eu_h2_dri_supply}[/green]"
                 )
 
             # Save config and metadata
@@ -738,17 +800,21 @@ def run_full_simulation() -> None:
 
                 config.primary_iron_assessment = primary_iron_assessment
                 config.primary_steel_policy = primary_steel_policy
+                config.flexible_quota_project_sizing = args.flexible_quota_project_sizing
                 config.climate_club = climate_club
+                config.carbon_price_path = carbon_price_path
                 if args.enable_eu_h2_dri_quota:
                     config.h2_dri_quota.enabled = True
                     config.h2_dri_quota.demand_share = args.eu_h2_dri_quota_share
                     config.h2_dri_quota.start_year = args.eu_h2_dri_quota_start_year
-                    config.h2_dri_quota.overbuild_margin = args.eu_h2_dri_overbuild_margin
+                    config.h2_dri_quota.overbuild_margin = h2_margin
                     config.h2_dri_quota.candidate_scope = args.eu_h2_dri_candidate_scope
+                    config.h2_dri_quota.diversify_supply = args.diversify_eu_h2_dri_supply
                     console.print(
                         "[green]EU27+EFTA+UK H2-DRI quota enabled: "
                         f"{args.eu_h2_dri_quota_share:.1%} from {args.eu_h2_dri_quota_start_year}; "
-                        f"candidate scope={args.eu_h2_dri_candidate_scope}[/green]"
+                        f"candidate scope={args.eu_h2_dri_candidate_scope}; "
+                        f"diversified supply={args.diversify_eu_h2_dri_supply}[/green]"
                     )
 
                 # Save config and metadata

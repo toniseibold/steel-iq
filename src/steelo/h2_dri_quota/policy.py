@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import logging
 import math
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ import pyomo.environ as pyo
 
 from steelo.domain import Year
 from steelo.domain.commands import UpdateFurnaceGroupStatus
+from steelo.domain.quota_project_sizing import quota_project_sizing, upsize_quota_project
 
 if TYPE_CHECKING:
     from steelo.domain.trade_modelling.trade_lp_modelling import TradeLPModel
@@ -57,6 +59,126 @@ EU_EFTA_UK_ISO3 = frozenset(
 IRON_COMMODITIES = frozenset({"dri_low", "dri_mid", "dri_high", "hbi_low", "hbi_mid", "hbi_high"})
 
 logger = logging.getLogger(__name__)
+
+
+# Physical tonnes per year; these limits concern EU deliveries, not world output.
+COUNTRY_DELIVERY_FLOOR_T = 5_000_000.0
+COUNTRY_DELIVERY_SHARE = 0.25
+
+
+def country_delivery_limit(total_t: float) -> float:
+    return max(COUNTRY_DELIVERY_FLOOR_T, COUNTRY_DELIVERY_SHARE * total_t)
+
+
+def reserve_country_candidates(ranked: list, count: int) -> list:
+    """Keep the best ``count`` hydrogen-valued opportunities in every country."""
+    counts = {}
+    result = []
+    for row in ranked:
+        iso3 = row[2][2]  # site_id = (latitude, longitude, iso3)
+        if counts.get(iso3, 0) < count:
+            result.append(row)
+            counts[iso3] = counts.get(iso3, 0) + 1
+    return result
+
+
+def _capped_capacity(by_country: dict[str, float], limit: float) -> float:
+    return sum(min(amount, limit) for amount in by_country.values())
+
+
+def _select_quota_projects(
+    candidates: list,
+    existing: dict[str, float],
+    target: float,
+    limit: float,
+    *,
+    solver_backend: str = "highs",
+    sizing_year: int | None = None,
+) -> list:
+    """Minimize project NPV support after maximizing feasible coverage.
+
+    Planning uses quota deliveries (rather than unknown future surplus trade),
+    scaling both the target and country allowance by the overbuild/utilisation
+    factor. Whole plants may exceed their country's credited delivery capacity.
+    """
+    candidates = [row for row in candidates if math.isfinite(row[0])]
+    if not candidates:
+        return []
+    units = 1e6
+    m = pyo.ConcreteModel()
+    m.build = pyo.Var(range(len(candidates)), domain=pyo.Binary)
+    upsizable = {}
+    if sizing_year is not None:
+        for i, (_, _, fg) in enumerate(candidates):
+            if sizing := quota_project_sizing(fg, sizing_year):
+                upsizable[i] = sizing
+    m.extra = pyo.Var(list(upsizable), bounds=lambda _, i: (0, upsizable[i].max_extra_t / units))
+    m.resize = pyo.Var(list(upsizable), domain=pyo.Binary)
+    m.extra_support = pyo.Var(list(upsizable), domain=pyo.NonNegativeReals)
+    countries = sorted(set(existing) | {plant.location.iso3 for _, plant, _ in candidates})
+    m.credit = pyo.Var(countries, bounds=(0, limit / units))
+    m.capacity = pyo.ConstraintList()
+    if upsizable:
+        resizing = sum(m.resize.values())
+        m.capacity.add(resizing <= 1)
+        m.country_capped = pyo.Var(countries, domain=pyo.Binary)
+        for i, sizing in upsizable.items():
+            m.capacity.add(m.resize[i] <= m.build[i])
+            m.capacity.add(m.extra[i] <= sizing.max_extra_t / units * m.resize[i])
+            m.capacity.add(
+                m.extra_support[i] >= -candidates[i][0] / units * m.build[i] - sizing.npv_per_extra_t * m.extra[i]
+            )
+    for iso3 in countries:
+        sources = [(i, fg) for i, (_, plant, fg) in enumerate(candidates) if plant.location.iso3 == iso3]
+        flexible = [i for i, _ in sources if i in upsizable]
+        base = min(existing.get(iso3, 0.0), limit) / units
+        offered = base + sum(float(fg.capacity) / units * m.build[i] for i, fg in sources)
+        offered += sum(m.extra[i] for i in flexible)
+        m.capacity.add(m.credit[iso3] <= offered)
+        if upsizable:
+            maximum = base + sum(float(fg.capacity) / units for _, fg in sources)
+            maximum += sum(upsizable[i].max_extra_t / units for i in flexible)
+            capped = m.country_capped[iso3]
+            # With an upsized project, credit the full available supply up to
+            # each country's limit. The resized project's country must use its extra tonnes.
+            m.capacity.add(m.credit[iso3] >= offered - maximum * (1 - resizing + capped))
+            m.capacity.add(m.credit[iso3] >= limit / units * (resizing + capped - 1))
+            m.capacity.add(capped + sum(m.resize[i] for i in flexible) <= 1)
+    m.shortfall = pyo.Var(bounds=(0, target / units))
+    m.coverage = pyo.Constraint(expr=sum(m.credit.values()) + m.shortfall == target / units)
+    m.objective = pyo.Objective(expr=m.shortfall)
+    solver = pyo.SolverFactory({"highs": "appsi_highs", "gurobi": "appsi_gurobi"}[solver_backend])
+    solver.options["MIPGap" if solver_backend == "gurobi" else "mip_rel_gap"] = 0.0
+    if allocated_cpus := os.environ.get("SLURM_CPUS_PER_TASK"):
+        solver.options["Threads" if solver_backend == "gurobi" else "threads"] = int(allocated_cpus)
+
+    def solve():
+        result = solver.solve(m)
+        if result.solver.termination_condition != pyo.TerminationCondition.optimal:
+            raise RuntimeError("H2-DRI quota project selection failed")
+
+    solve()
+    m.shortfall.fix(max(0.0, pyo.value(m.shortfall)))
+    m.support = pyo.Expression(
+        expr=sum(
+            m.extra_support[i] if i in upsizable else max(0.0, -npv) / units * m.build[i]
+            for i, (npv, _, _) in enumerate(candidates)
+        )
+    )
+    m.objective.set_value(m.support)
+    solve()
+    m.minimum_support = pyo.Constraint(expr=m.support <= pyo.value(m.support) + 1e-8)
+    # Prefer fewer projects, then the highest NPVs within equal-support choices.
+    ranks = {
+        i: rank for rank, i in enumerate(sorted(range(len(candidates)), key=lambda i: candidates[i][0], reverse=True))
+    }
+    m.objective.set_value(sum((1 + ranks[i] / (len(candidates) + 1) ** 2) * m.build[i] for i in range(len(candidates))))
+    solve()
+    return [
+        (*row, pyo.value(m.extra[i]) * units if i in upsizable else 0.0)
+        for i, row in enumerate(candidates)
+        if pyo.value(m.build[i]) > 0.5
+    ]
 
 
 def is_h2_dri(technology: object, reductant: object) -> bool:
@@ -130,6 +252,7 @@ def required_h2_dri_opportunity_count(bus: "MessageBus") -> int:
     required_production = quota_production_target(bus, quota_year)
     planned_nameplate = required_production / bus.env.config.capacity_limit * (1.0 + cfg.overbuild_margin)
     available_nameplate = 0.0
+    by_country = {}
     for plant in bus.uow.plants.list():
         if not _source_in_scope(plant.location.iso3, cfg):
             continue
@@ -142,11 +265,18 @@ def required_h2_dri_opportunity_count(bus: "MessageBus") -> int:
                     int(fg.lifetime.time_frame.start) <= quota_year < int(fg.lifetime.time_frame.end)
                 ):
                     available_nameplate += float(fg.capacity)
+                    iso3 = plant.location.iso3
+                    by_country[iso3] = by_country.get(iso3, 0.0) + float(fg.capacity)
             elif status in {"considered", "announced"} and (
                 getattr(fg, "h2_dri_quota_candidate", False) or getattr(fg, "quota_reductant_lock", None) == "hydrogen"
             ):
                 available_nameplate += float(fg.capacity)
+                iso3 = plant.location.iso3
+                by_country[iso3] = by_country.get(iso3, 0.0) + float(fg.capacity)
 
+    if getattr(cfg, "diversify_supply", False):
+        limit = country_delivery_limit(required_production) / bus.env.config.capacity_limit * (1 + cfg.overbuild_margin)
+        available_nameplate = _capped_capacity(by_country, limit)
     missing_nameplate = max(0.0, planned_nameplate - available_nameplate)
     candidate_capacity = float(bus.env.config.expanded_capacity)
     return math.ceil(missing_nameplate / candidate_capacity) if candidate_capacity > 0.0 else 0
@@ -222,9 +352,23 @@ def force_eu_eaf_capacity(bus: "MessageBus") -> float:
     gap = max(0.0, planned_nameplate - committed)
     forced = 0.0
     forced_rows: list[dict[str, object]] = []
-    for npv, plant, fg in sorted(candidates, key=lambda item: item[0], reverse=True):
+    flexible = getattr(bus.env.config, "flexible_quota_project_sizing", False)
+    selected = (
+        _select_quota_projects(
+            candidates,
+            {"existing": committed},
+            planned_nameplate,
+            planned_nameplate,
+            solver_backend=getattr(bus.env.config, "optimization_solver", "highs"),
+            sizing_year=planning_year,
+        )
+        if flexible and gap > 0
+        else [(*row, 0.0) for row in sorted(candidates, key=lambda item: item[0], reverse=True)]
+    )
+    for npv, plant, fg, extra_t in selected:
         if forced >= gap:
             break
+        npv = upsize_quota_project(bus, fg, extra_t, npv)
         fg.h2_dri_quota_protected = True
         bus.handle(
             UpdateFurnaceGroupStatus(
@@ -305,8 +449,13 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
     required_production = quota_production_target(bus, quota_year)
     planned_nameplate = required_production / bus.env.config.capacity_limit * (1.0 + cfg.overbuild_margin)
 
+    diversified = getattr(cfg, "diversify_supply", False)
+    country_limit = (
+        country_delivery_limit(required_production) / bus.env.config.capacity_limit * (1 + cfg.overbuild_margin)
+    )
+    by_country = {}
     committed = 0.0
-    operating: list[tuple[bool, object]] = []
+    operating: list[tuple[bool, object, object]] = []
     candidates: list[tuple[float, object, object]] = []
     for plant in bus.uow.plants.list():
         if not _source_in_scope(plant.location.iso3, cfg):
@@ -319,18 +468,22 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
                 if is_h2_dri(fg.technology.name, fg.chosen_reductant) and (
                     int(fg.lifetime.time_frame.start) <= quota_year < int(fg.lifetime.time_frame.end)
                 ):
-                    operating.append((bool(getattr(fg, "h2_dri_quota_protected", False)), fg))
+                    operating.append((bool(getattr(fg, "h2_dri_quota_protected", False)), plant, fg))
             elif status in {"considered", "announced"} and (
                 getattr(fg, "h2_dri_quota_candidate", False) or getattr(fg, "quota_reductant_lock", None) == "hydrogen"
             ):
                 candidates.append((_latest_npv(fg), plant, fg))
 
-    for _already_protected, fg in sorted(operating, key=lambda item: item[0], reverse=True):
+    for _already_protected, plant, fg in sorted(operating, key=lambda item: item[0], reverse=True):
         if committed >= planned_nameplate:
             break
+        iso3 = plant.location.iso3
+        if diversified and by_country.get(iso3, 0.0) >= country_limit:
+            continue
         fg.h2_dri_quota_protected = True
         fg.quota_reductant_lock = "hydrogen"
-        committed += float(fg.capacity)
+        by_country[iso3] = by_country.get(iso3, 0.0) + float(fg.capacity)
+        committed = _capped_capacity(by_country, country_limit) if diversified else sum(by_country.values())
 
     gap = max(0.0, planned_nameplate - committed)
     forced_capacity = 0.0
@@ -338,9 +491,25 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
     forced_projects_npv = 0.0
     indicative_policy_support_npv = 0.0
     forced_rows: list[dict[str, object]] = []
-    for npv, plant, fg in sorted(candidates, key=lambda item: item[0], reverse=True):
-        if forced_capacity >= gap:
+    flexible = getattr(bus.env.config, "flexible_quota_project_sizing", False)
+    selected = (
+        _select_quota_projects(
+            candidates,
+            by_country,
+            planned_nameplate,
+            country_limit if diversified else planned_nameplate,
+            solver_backend=getattr(bus.env.config, "optimization_solver", "highs"),
+            sizing_year=planning_year if flexible else None,
+        )
+        if diversified or (flexible and gap > 0)
+        else [(*row, 0.0) for row in sorted(candidates, key=lambda item: item[0], reverse=True)]
+    )
+    for npv, plant, fg, extra_t in selected:
+        if not (diversified or flexible) and forced_capacity >= gap:
             break
+        if gap <= 0:
+            break
+        npv = upsize_quota_project(bus, fg, extra_t, npv)
         # This candidate was valued with hydrogen locked. Reassert the lock
         # before construction so annual cost refreshes cannot change route.
         fg.quota_reductant_lock = "hydrogen"
@@ -368,6 +537,8 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
                 new_status="construction",
             )
         )
+        iso3 = plant.location.iso3
+        by_country[iso3] = by_country.get(iso3, 0.0) + float(fg.capacity)
         forced_capacity += float(fg.capacity)
         forced_projects += 1
         forced_projects_npv += npv
@@ -401,7 +572,11 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
             quota_year,
         )
 
-    remaining = max(0.0, gap - forced_capacity)
+    remaining = (
+        max(0.0, planned_nameplate - _capped_capacity(by_country, country_limit))
+        if diversified
+        else max(0.0, gap - forced_capacity)
+    )
     result = ForcedCapacityResult(
         planning_year=planning_year,
         quota_year=quota_year,
@@ -432,7 +607,7 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
     )
     if remaining > 1.0:
         logger.warning(
-            "[H2-DRI QUOTA] Eligible European hydrogen-DRI opportunities are %.0f t short of the "
+            "[H2-DRI QUOTA] Eligible hydrogen-DRI opportunities are %.0f t short of the "
             "%d capacity plan; the %d production quota may be infeasible",
             remaining,
             quota_year,
@@ -453,6 +628,8 @@ def force_h2_dri_capacity(bus: "MessageBus") -> ForcedCapacityResult | None:
         "indicative_policy_support_npv_usd": result.indicative_policy_support_npv_usd,
         "remaining_shortfall_t": result.remaining_shortfall_t,
         "candidate_scope": cfg.candidate_scope,
+        "diversify_supply": diversified,
+        "country_delivery_limit_t": country_delivery_limit(required_production) if diversified else "",
     }
     _append_csv_rows(plan_path, [plan_row])
     if forced_rows:
@@ -486,6 +663,42 @@ def export_h2_dri_merit_order(output_dir: object, rows: list[dict[str, object]])
     _append_csv_rows(destination, rows)
 
 
+def _add_country_delivery_caps(model, by_country, source_bounds, target):
+    """Enforce country <= max(5 Mt, 25% of ACTUAL eligible deliveries).
+
+    Above a 20 Mt quota the percentage branch is necessarily active and linear.
+    Below it, one binary selects the common absolute/percentage branch exactly;
+    country source capacities provide finite, physical big-M bounds.
+    """
+    model.h2_dri_eligible_deliveries = pyo.Expression(
+        expr=sum(model.allocation_variables[key] for keys in by_country.values() for key in keys)
+    )
+    model.h2_dri_country_deliveries = pyo.Expression(
+        sorted(by_country), rule=lambda m, iso: sum(m.allocation_variables[key] for key in by_country[iso])
+    )
+    model.h2_dri_country_caps = pyo.ConstraintList()
+    if target >= COUNTRY_DELIVERY_FLOOR_T / COUNTRY_DELIVERY_SHARE:
+        for iso in sorted(by_country):
+            model.h2_dri_country_caps.add(
+                model.h2_dri_country_deliveries[iso] <= COUNTRY_DELIVERY_SHARE * model.h2_dri_eligible_deliveries
+            )
+        return
+    restricted = [iso for iso in sorted(by_country) if source_bounds[iso] > COUNTRY_DELIVERY_FLOOR_T]
+    if not restricted:
+        return
+    model.h2_dri_percentage_cap_active = pyo.Var(domain=pyo.Binary)
+    z = model.h2_dri_percentage_cap_active
+    for iso in restricted:
+        bound = source_bounds[iso]
+        model.h2_dri_country_caps.add(
+            model.h2_dri_country_deliveries[iso] <= COUNTRY_DELIVERY_FLOOR_T + (bound - COUNTRY_DELIVERY_FLOOR_T) * z
+        )
+        model.h2_dri_country_caps.add(
+            model.h2_dri_country_deliveries[iso]
+            <= COUNTRY_DELIVERY_SHARE * model.h2_dri_eligible_deliveries + bound * (1 - z)
+        )
+
+
 def add_h2_dri_production_quota(
     trade_lp: "TradeLPModel", bus: "MessageBus", year: int, config: object | None = None
 ) -> float:
@@ -496,6 +709,10 @@ def add_h2_dri_production_quota(
         return 0.0
 
     eligible = []
+    by_country = {}
+    sources = {}
+    cfg = getattr(config or getattr(bus.env, "config", None), "h2_dri_quota", None)
+    diversified = getattr(cfg, "diversify_supply", False)
     blocked_non_eaf = 0
     for from_pc, to_pc, commodity in trade_lp.legal_allocations:
         if commodity.name not in IRON_COMMODITIES:
@@ -512,12 +729,18 @@ def add_h2_dri_production_quota(
             trade_lp.lp_model.allocation_variables[key].fix(0.0)
             blocked_non_eaf += 1
             continue
-        cfg = getattr(config or getattr(bus.env, "config", None), "h2_dri_quota", None)
         if cfg is None or not _source_in_scope(from_pc.location.iso3, cfg):
             continue
         if to_pc.location.iso3 not in EU_EFTA_UK_ISO3:
             continue
         eligible.append(key)
+        if diversified:
+            iso3 = from_pc.location.iso3
+            by_country.setdefault(iso3, []).append(key)
+            capacity = getattr(from_pc, "capacity", None)
+            if capacity is None or not math.isfinite(float(capacity)) or capacity < 0:
+                raise ValueError(f"Diversified H2-DRI needs finite source capacity: {from_pc.name}")
+            sources.setdefault(iso3, {})[from_pc.name] = float(capacity)
 
     if not eligible:
         raise ValueError(
@@ -530,6 +753,10 @@ def add_h2_dri_production_quota(
     trade_lp.lp_model.h2_dri_quota_constraint = pyo.Constraint(
         expr=sum(trade_lp.lp_model.allocation_variables[key] for key in eligible) >= target
     )
+    if diversified:
+        _add_country_delivery_caps(
+            trade_lp.lp_model, by_country, {iso: sum(values.values()) for iso, values in sources.items()}, target
+        )
     logger.info(
         "operation=h2_dri_quota_lp year=%d target_t=%.0f eligible_eaf_arcs=%d blocked_non_eaf_arcs=%d",
         year,

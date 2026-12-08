@@ -14,6 +14,9 @@ class H2DRIQuotaConfig:
     production floor itself is not inflated.
     ``candidate_scope`` is ``"eu"`` for domestic H2-DRI or ``"global"`` to
     allow ROW H2-DRI projects that supply EU+EFTA+UK EAFs.
+    ``diversify_supply`` caps each origin country's annual eligible EU deliveries
+    at max(5 million physical tonnes, 25% of all eligible EU deliveries). It also
+    diversifies capacity procurement, minimising recorded project NPV support.
     """
 
     enabled: bool = False
@@ -22,6 +25,7 @@ class H2DRIQuotaConfig:
     overbuild_margin: float = 0.10
     iron_per_steel: float = 1.170923
     candidate_scope: str = "eu"
+    diversify_supply: bool = False
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.demand_share <= 1.0:

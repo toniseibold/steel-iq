@@ -11,6 +11,7 @@ CONFIG_FIELD_OF_DEST = {
     "eu_h2_dri_quota_start_year": "h2_dri_quota.start_year",
     "eu_h2_dri_overbuild_margin": "h2_dri_quota.overbuild_margin",
     "eu_h2_dri_candidate_scope": "h2_dri_quota.candidate_scope",
+    "diversify_eu_h2_dri_supply": "h2_dri_quota.diversify_supply",
     "assess_eu_primary_iron": "primary_iron_assessment.enabled",
     "eu_primary_iron_share": "primary_iron_assessment.demand_share",
     "eu_primary_iron_start_year": "primary_iron_assessment.start_year",
@@ -20,6 +21,8 @@ CONFIG_FIELD_OF_DEST = {
     "enable_eu_primary_steel_policy": "primary_steel_policy.enabled",
     "eu_primary_steel_iron_origin": "primary_steel_policy.iron_origin",
     "eu_primary_steel_shortfall_penalty": "primary_steel_policy.shortfall_penalty_usd_per_t",
+    "eu_primary_steel_overbuild_margin": "primary_steel_policy.overbuild_margin",
+    "flexible_quota_project_sizing": "flexible_quota_project_sizing",
     "climate_club": "climate_club.presets",
     "climate_club_members": "climate_club.additional_members",
     "climate_club_join_sourcing": "climate_club.join_sourcing",
@@ -44,10 +47,15 @@ CONFIG_FIELD_OF_DEST = {
     "enable_capacity_policy": "capacity_policy.enabled",
     "credit_validity_years": "capacity_policy.credit_validity_years",
     "cbam_rebate": "carbon_border_export_rebates",
+    "carbon_price_target": "carbon_price_path.target_usd_per_t",
+    "carbon_price_start": "carbon_price_path.start_usd_per_t",
+    "carbon_price_start_year": "carbon_price_path.start_year",
+    "carbon_price_target_year": "carbon_price_path.target_year",
     "optimization_solver": "optimization_solver",
 }
 # Flags that steer the CLI itself and set no config field
 NOT_CONFIG_DESTS = {
+    "eu_quota_overbuild_margin",  # Overrides the margin of either quota family.
     "help",
     "output_dir",
     "resume_from_year",

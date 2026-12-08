@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from steelo.domain.models import PrimaryFeedstock, Subsidy, CountryMappingService, TechnologyEmissionFactors
 from collections import Counter, defaultdict
 from steelo.domain.constants import MWH_TO_KWH, Year
+from steelo.domain.quota_project_sizing import MAX_QUOTA_PROJECT_UPSIZE, QuotaProjectSizing
 
 # Normalized keys that represent genuine energy carriers. Any secondary-feedstock entry whose normalized
 # name is not in this set is treated as a material input and must not be double-counted as energy.
@@ -1269,6 +1270,7 @@ def calculate_business_opportunity_npvs(
     construction_time: int,
     equity_share: float,
     increase_sizing_query: Callable[..., float] | None = None,
+    quota_project_sizes: dict[tuple[str, tuple[float, float, str], str], QuotaProjectSizing] | None = None,
 ) -> dict[str, dict[tuple[float, float, str], dict[str, float]]]:
     """
     Calculates the NPV for a series of business opportunities. If the calculation fails, it returns a very
@@ -1295,6 +1297,8 @@ def calculate_business_opportunity_npvs(
         increase_sizing_query: China capacity-policy sizing query, applied per candidate so the
             NPV rests on the capacity the policy permits that route to build rather than the
             nameplate it would plan. None (the default) values every candidate at nameplate.
+        quota_project_sizes: Optional output mapping for the maximum permitted quota project
+            enlargement and its per-tonne change in NPV, using the same valuation date and costs.
 
     Returns:
         Dictionary mapping product -> site_id -> technology -> NPV.
@@ -1369,9 +1373,8 @@ def calculate_business_opportunity_npvs(
                 )
 
                 # Calculate NPV
-                npv_value = calculate_npv_full(
+                npv_inputs = dict(
                     capex=bo_costs["capex"],  # type: ignore[arg-type]
-                    capacity=npv_capacity,
                     unit_total_opex_list=unit_total_opex_list,  # type: ignore[arg-type]
                     expected_utilisation_rate=bo_costs["utilization_rate"],  # type: ignore[arg-type]
                     price_series=market_price[prod],
@@ -1382,6 +1385,29 @@ def calculate_business_opportunity_npvs(
                     equity_share=equity_share,
                     infrastructure_costs=bo_costs["railway_cost"],  # type: ignore[arg-type]
                 )
+                npv_value = calculate_npv_full(capacity=npv_capacity, **npv_inputs)
+                if (
+                    quota_project_sizes is not None
+                    and npv_capacity == steel_plant_capacity
+                    and math.isfinite(npv_value)
+                ):
+                    maximum = steel_plant_capacity * (1 + MAX_QUOTA_PROJECT_UPSIZE)
+                    if increase_sizing_query is not None:
+                        maximum = min(
+                            maximum,
+                            increase_sizing_query(
+                                iso3=site_id[2], technology=tech, reductant=str(bo_costs["reductant"]), capacity=maximum
+                            ),
+                        )
+                    extra = maximum - steel_plant_capacity
+                    if extra > 0:
+                        # At fixed unit input costs, NPV is affine in capacity. The
+                        # site infrastructure bill enters once at either size.
+                        maximum_npv = calculate_npv_full(capacity=maximum, **npv_inputs)
+                        if math.isfinite(maximum_npv):
+                            quota_project_sizes[prod, site_id, tech] = QuotaProjectSizing(
+                                target_year, extra, (maximum_npv - npv_value) / extra
+                            )
 
                 # Set to very negative NPV if calculation returned NaN
                 if math.isnan(npv_value):

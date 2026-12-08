@@ -19,6 +19,7 @@ import pyomo.environ as pyo
 from steelo.climate_clubs import sourcing_members
 from steelo.domain.commands import UpdateFurnaceGroupStatus
 from steelo.domain import Year
+from steelo.domain.quota_project_sizing import quota_project_sizing, upsize_quota_project
 from steelo.h2_dri_quota.policy import EU_EFTA_UK_ISO3
 from steelo.primary_iron.policy import IRON, _is_ore
 
@@ -121,8 +122,18 @@ def capacity_plan(bus, year, *, candidates=False):
     All credited iron/steel production also consumes its BOM-dependent biomass,
     storage and other constrained inputs from shared target-year regional budgets.
     """
-    target = _target(bus, year)
-    result = dict(target_t=target, covered_t=0.0, shortfall_t=target, retained=[], builds=[], reductants={})
+    required = _target(bus, year)
+    target = required * (1 + domestic_policy(bus).overbuild_margin) if required else 0.0
+    result = dict(
+        required_t=required,
+        target_t=target,
+        covered_t=0.0,
+        shortfall_t=target,
+        retained=[],
+        builds=[],
+        reductants={},
+        extra_capacity_t={},
+    )
     if target == 0:
         return result
     units = 1e6
@@ -217,6 +228,12 @@ def capacity_plan(bus, year, *, candidates=False):
     m.flow = pyo.Var(list(arcs), domain=pyo.NonNegativeReals)
     m.production = pyo.Var(list(recipes), domain=pyo.NonNegativeReals)
     m.build = pyo.Var(list(fresh), domain=pyo.Binary)
+    upsizable = {}
+    if getattr(bus.env.config, "flexible_quota_project_sizing", False):
+        for key, fg in fresh.items():
+            if sizing := quota_project_sizing(fg, current):
+                upsizable[key] = sizing
+    m.extra = pyo.Var(list(upsizable), bounds=lambda _, key: (0, upsizable[key].max_extra_t / units))
     m.uncovered = pyo.Var(domain=pyo.NonNegativeReals, bounds=(0, target / units))
     m.bounds = pyo.ConstraintList()
     outgoing, incoming, by_feed = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -227,14 +244,40 @@ def capacity_plan(bus, year, *, candidates=False):
 
     def cap(key):
         amount = float(nodes[key][1].capacity) * bus.env.config.capacity_limit / units
+        if key in upsizable:
+            return amount * m.build[key] + m.extra[key] * bus.env.config.capacity_limit
         return amount * m.build[key] if key in fresh else amount
 
+    sizing_bounds = defaultdict(list)
+
+    def limit_flow(key, flow, share=1.0):
+        m.bounds.add(flow <= cap(key) * share)
+        if key in upsizable and share > 0:
+            sizing_bounds[key].append(cap(key) - flow / share)
+
     for key, flows in outgoing.items():
-        m.bounds.add(sum(flows) <= cap(key))
+        limit_flow(key, sum(flows))
     for key, flows in incoming.items():
-        m.bounds.add(sum(flows) <= cap(key) * primary_share_limits[key])
+        limit_flow(key, sum(flows), primary_share_limits[key])
     for (key, commodity), flows in by_feed.items():
-        m.bounds.add(sum(flows) <= cap(key) * consumers[key][commodity][1])
+        limit_flow(key, sum(flows), consumers[key][commodity][1])
+
+    m.sizing_bound = pyo.Var(
+        [(key, index) for key, bounds in sizing_bounds.items() for index in range(len(bounds))], domain=pyo.Binary
+    )
+    extended = defaultdict(list)
+    for key, sizing in upsizable.items():
+        bounds = sizing_bounds[key]
+        binding = sum(m.sizing_bound[key, index] for index in range(len(bounds)))
+        m.bounds.add(binding <= m.build[key])
+        m.bounds.add(m.extra[key] <= sizing.max_extra_t / units * binding)
+        maximum = (float(fresh[key].capacity) + sizing.max_extra_t) * bus.env.config.capacity_limit / units
+        for index, slack in enumerate(bounds):
+            # Upsize only if planned throughput (or a recipe limit) needs the added capacity.
+            m.bounds.add(slack <= maximum * (1 - m.sizing_bound[key, index]))
+            extended[fresh[key].technology.product].append(m.sizing_bound[key, index])
+    for bindings in extended.values():
+        m.bounds.add(sum(bindings) <= 1)
     # Track recipes explicitly: different ore grades can require different
     # amounts of biomass/CO2 storage. Alias outputs (hot metal/pig iron) share
     # the same plant capacity; they do not create extra iron.
@@ -270,7 +313,10 @@ def capacity_plan(bus, year, *, candidates=False):
     for key, fg in fresh.items():
         need = bus.env.get_co2_need(fg.technology, fg.capacity, result["reductants"][key])
         if need > 0:
-            needs[nodes[key][0].location.iso3].append(m.build[key] * need / units)
+            storage_need = m.build[key] * need / units
+            if key in upsizable:
+                storage_need += m.extra[key] * need / fg.capacity
+            needs[nodes[key][0].location.iso3].append(storage_need)
     for iso, values in needs.items():
         m.bounds.add(sum(values) <= max(0, bus.env.get_co2_headroom(iso, year, 0.0)) / units)
     m.covered = pyo.Expression(expr=sum(sum(values) for values in incoming.values()))
@@ -288,8 +334,14 @@ def capacity_plan(bus, year, *, candidates=False):
     # projects; a tiny flow cost chooses economical existing supply in ties.
     source_costs = {key: max(0.0, float(getattr(nodes[key][1], "unit_production_cost", 0))) for key in outgoing}
     steel_costs = {key: max(0.0, float(getattr(nodes[key][1], "unit_production_cost", 0))) for key in incoming}
+    m.support = pyo.Var(list(upsizable), domain=pyo.NonNegativeReals)
+    for key, sizing in upsizable.items():
+        m.bounds.add(m.support[key] >= -_npv(fresh[key]) / units * m.build[key] - sizing.npv_per_extra_t * m.extra[key])
     m.objective.set_value(
-        sum((1 + max(0.0, -_npv(fg)) / units) * m.build[key] for key, fg in fresh.items())
+        sum(
+            m.build[key] + (m.support[key] if key in upsizable else max(0.0, -_npv(fg)) / units * m.build[key])
+            for key, fg in fresh.items()
+        )
         + sum(m.flow[key] * (1 + source_costs[key[0]] + steel_costs[key[1]] / arcs[key][0]) * 1e-6 for key in arcs)
     )
     solved = solver.solve(m)
@@ -304,6 +356,7 @@ def capacity_plan(bus, year, *, candidates=False):
         shortfall_t=minimum_gap * units,
         retained=[nodes[key] for key in sorted(used) if key not in fresh],
         builds=[nodes[key] for key in fresh if pyo.value(m.build[key]) > 0.5],
+        extra_capacity_t={key: pyo.value(m.extra[key]) * units for key in upsizable},
     )
     return result
 
@@ -375,7 +428,7 @@ def procure_domestic_capacity(bus):
     plan = capacity_plan(bus, year, candidates=True) if before["shortfall_t"] > 1 else before
     projects = []
     for plant, fg in plan["builds"]:
-        npv = _npv(fg)
+        npv = upsize_quota_project(bus, fg, plan["extra_capacity_t"].get(fg.furnace_group_id, 0), _npv(fg))
         fg.primary_steel_protected = True
         # Use the standard construction handler: lifetime, debt, capacity and
         # CO2 commitments follow the normal project lifecycle. Policy bypasses
@@ -416,7 +469,8 @@ def procure_domestic_capacity(bus):
             dict(
                 planning_year=int(bus.env.year),
                 target_year=year,
-                required_primary_steel_t=plan["target_t"],
+                required_primary_steel_t=plan["required_t"],
+                planning_target_primary_steel_t=plan["target_t"],
                 coverage_before_builds_t=before["covered_t"],
                 planned_primary_steel_t=plan["covered_t"],
                 remaining_capacity_shortfall_t=plan["shortfall_t"],
@@ -427,9 +481,10 @@ def procure_domestic_capacity(bus):
     )
     logger.info(
         "operation=primary_steel_capacity_plan year=%d target_year=%d required_t=%.3f "
-        "planned_t=%.3f projects=%d shortfall_t=%.3f",
+        "planning_target_t=%.3f planned_t=%.3f projects=%d shortfall_t=%.3f",
         bus.env.year,
         year,
+        plan["required_t"],
         plan["target_t"],
         plan["covered_t"],
         len(projects),

@@ -351,6 +351,44 @@ def test_new_plant_npv_counts_full_fixed_cost(monkeypatch):
     assert npvs["iron"][(0.0, 0.0, "SITE1")]["DRI"] == 0.0
 
 
+def test_quota_project_npv_curve_matches_direct_valuation_with_fixed_infrastructure():
+    site = (0.0, 0.0, "DEU")
+    costs = {
+        "iron": {
+            site: {
+                "BF+CCS": {
+                    "bom": {"materials": dict(MATERIALS), "energy": {}},
+                    "fopex": 50.0,
+                    "utilization_rate": 0.8,
+                    "score_series": [0.0] * 20,
+                    "capex": 500.0,
+                    "cost_of_debt": 0.05,
+                    "cost_of_equity": 0.1,
+                    "railway_cost": 50e6,
+                }
+            }
+        }
+    }
+    inputs = dict(
+        cost_data=costs,
+        target_year=2025,
+        market_price={"iron": [400.0] * 30},
+        plant_lifetime=20,
+        construction_time=2,
+        equity_share=0.3,
+    )
+    sizing = {}
+    base = calculate_costs.calculate_business_opportunity_npvs(
+        steel_plant_capacity=2_500_000, quota_project_sizes=sizing, **inputs
+    )["iron"][site]["BF+CCS"]
+    direct = calculate_costs.calculate_business_opportunity_npvs(steel_plant_capacity=2_790_000, **inputs)["iron"][
+        site
+    ]["BF+CCS"]
+    curve = sizing["iron", site, "BF+CCS"]
+    assert curve.max_extra_t == pytest.approx(500_000)
+    assert base + curve.npv_per_extra_t * 290_000 == pytest.approx(direct)
+
+
 def test_new_plant_zero_utilisation_returns_neg_inf_not_fatal(monkeypatch):
     """A site/tech the averaged fleet data gives zero utilisation for cannot be priced;
     calculate_business_opportunity_npvs must return -inf for it, matching its documented

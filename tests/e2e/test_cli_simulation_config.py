@@ -973,6 +973,9 @@ def test_cli_primary_steel_policy_configuration(
         origin,
         "--eu-primary-steel-shortfall-penalty",
         "6000",
+        "--eu-quota-overbuild-margin",
+        "0.05",
+        "--flexible-quota-project-sizing",
     ]
     with patch.object(sys, "argv", argv):
         run_full_simulation()
@@ -985,7 +988,9 @@ def test_cli_primary_steel_policy_configuration(
         "ramp_years": 3,
         "iron_origin": origin,
         "shortfall_penalty_usd_per_t": 6000,
+        "overbuild_margin": 0.05,
     }
+    assert config.flexible_quota_project_sizing
 
 
 @pytest.mark.parametrize(
@@ -1064,3 +1069,55 @@ def test_cli_climate_club_configuration_reaches_runner_and_saved_config(
     assert saved["presets"] == ["australia", "china"]
     assert saved["investment_parameters"] == "same"
     assert saved["investment_reference"] == "FRA"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("target", [200, 600])
+@patch("steelo.entrypoints.cli.setup_legacy_symlinks")
+@patch("steelo.entrypoints.cli.update_output_symlink")
+@patch("steelo.entrypoints.cli.update_data_symlink")
+@patch("steelo.entrypoints.cli.bootstrap_simulation")
+@patch("steelo.data.DataPreparationService")
+@patch("steelo.data.DataManager")
+def test_carbon_price_override_reaches_runner_and_saved_config(
+    mock_data_manager_class,
+    mock_data_prep_service_class,
+    mock_create_runner,
+    mock_update_data_symlink,
+    mock_update_output_symlink,
+    mock_setup_legacy_symlinks,
+    tmp_path,
+    cached,
+    target,
+):
+    stub_cli_dependencies(tmp_path, mock_data_manager_class, mock_data_prep_service_class, mock_create_runner)
+    prepared = None
+    if cached:
+        prepared = tmp_path / "cached"
+        mock_data_prep_service_class.return_value.prepare_data(output_dir=prepared)
+        mock_data_prep_service_class.return_value.prepare_data.reset_mock()
+    argv = [
+        "run_simulation",
+        "--end-year",
+        "2026",
+        "--steelo-home",
+        str(tmp_path / "home"),
+        "--carbon-price-target",
+        str(target),
+    ]
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(DataPreparationCache, "get_cached_preparation", return_value=prepared),
+    ):
+        run_full_simulation()
+    config = mock_create_runner.call_args[0][0]
+    assert config.carbon_price_path.target_usd_per_t == target
+    assert config.carbon_price_path.price(2025) == 60
+    assert config.carbon_price_path.price(2060) == target
+    record = json.loads((config.output_dir / "simulation_config.json").read_text())
+    assert record["carbon_price_path"]["target_usd_per_t"] == target
+    assert record["carbon_price_path"]["target_year"] == 2050
+    if cached:
+        mock_data_prep_service_class.return_value.prepare_data.assert_not_called()
+    else:
+        mock_data_prep_service_class.return_value.prepare_data.assert_called_once()

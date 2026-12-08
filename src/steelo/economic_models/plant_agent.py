@@ -346,12 +346,14 @@ class GeospatialModel:
                 priority_dri_iso3=EU_EFTA_UK_ISO3,
                 minimum_priority_dri_opportunities=required_h2_dri_opportunity_count(bus),
                 h2_dri_quota_candidate_scope=bus.env.config.h2_dri_quota.candidate_scope,
+                h2_dri_quota_diversify_supply=bus.env.config.h2_dri_quota.diversify_supply,
                 minimum_priority_eaf_opportunities=required_eu_eaf_opportunity_count(bus),
                 minimum_primary_steel_opportunities=required_domestic_opportunities(bus),
                 primary_iron_sourcing_iso3=sourcing_members(bus.env.config),
                 primary_iron_global_sourcing=bus.env.config.primary_steel_policy.iron_origin == "any",
                 h2_dri_merit_order_steel_demand_t=regional_steel_demand(bus, int(bus.env.year)),
                 h2_dri_merit_order_sink=export_iron_candidates,
+                flexible_quota_project_sizing=getattr(bus.env.config, "flexible_quota_project_sizing", False),
             )
         )
         # A quota that begins in year T must start construction in T minus the

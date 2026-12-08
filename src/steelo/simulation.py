@@ -20,6 +20,7 @@ from steelo.simulation_types import TechSettingsMap, get_default_technology_sett
 from steelo.utilities import energy_trace
 from steelo.utilities.memory_profiling import MemoryTracker
 
+from .carbon_price import CarbonPricePathConfig
 from .climate_clubs import ClimateClubConfig
 from .capacity_policy.config import CapacityPolicyConfig
 from .h2_dri_quota.config import H2DRIQuotaConfig
@@ -407,7 +408,9 @@ class SimulationConfig:
     # Read-only primary-iron demand/capacity diagnostics; no forced investment.
     primary_iron_assessment: PrimaryIronAssessmentConfig = field(default_factory=PrimaryIronAssessmentConfig)
     primary_steel_policy: PrimarySteelPolicyConfig = field(default_factory=PrimarySteelPolicyConfig)
+    flexible_quota_project_sizing: bool = False
     climate_club: ClimateClubConfig = field(default_factory=ClimateClubConfig)
+    carbon_price_path: CarbonPricePathConfig = field(default_factory=CarbonPricePathConfig)
     # New plant opening
     consideration_time: int = (
         3  # Minimum number of years a considered business opportunity needs to be NPV-positive before being announced
@@ -1021,6 +1024,7 @@ def config_default(name: str) -> Any:
         "primary_iron_assessment": PrimaryIronAssessmentConfig,
         "primary_steel_policy": PrimarySteelPolicyConfig,
         "climate_club": ClimateClubConfig,
+        "carbon_price_path": CarbonPricePathConfig,
     }
     prefix, _, field_name = name.rpartition(".")
     config_class = nested_classes[prefix] if prefix else SimulationConfig

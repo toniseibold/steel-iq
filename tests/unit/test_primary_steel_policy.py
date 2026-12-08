@@ -216,8 +216,10 @@ def test_zero_share_and_ramp(tmp_path):
 @pytest.mark.parametrize("origin", ["any", "eu"])
 def test_final_flow_audit_measures_realized_credit_and_detects_disaggregation_drift(tmp_path, origin):
     lp, bus = network(tmp_path, origin=origin)
+    bus.env.config.primary_steel_policy.overbuild_margin = 0.05
     add_primary_steel_policy(lp, bus, 2030, {"GBR": 400})
     solve(lp)
+    assert lp.lp_model.primary_steel_target == pytest.approx(10)
     flows = {}
     for source, destination, commodity in lp.legal_allocations:
         value = pyo.value(lp.lp_model.allocation_variables[source.name, destination.name, commodity.name])

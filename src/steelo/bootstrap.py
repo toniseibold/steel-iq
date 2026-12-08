@@ -494,6 +494,9 @@ def bootstrap_simulation(
             return normalised
 
         env.carbon_costs = {iso3: _normalise_cost_series(series) for iso3, series in env.carbon_costs.items()}
+        from .carbon_price import apply_carbon_price_path
+
+        apply_carbon_price_path(env)
         env.initiate_input_costs(input_costs_list=repository_json.input_costs.list())
         env.initiate_dynamic_feedstocks(feedstocks=repository_json.primary_feedstocks.list())
         env.validate_reductant_material_invariance()
