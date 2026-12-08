@@ -12,6 +12,8 @@ from steelo.adapters.dataprocessing.postprocessing.world_scenario_analysis impor
     _fixed_colours,
     aggregate_trade,
     calculate_production_metrics,
+    calculate_global_iron_production_by_technology,
+    plot_global_iron_production_by_technology,
 )
 
 
@@ -155,3 +157,134 @@ def test_metrics_are_production_weighted_and_do_not_duplicate_feedstocks(tmp_pat
     assert eu["average_production_cost_usd_per_t"] == pytest.approx(500.0)
     assert global_row["carbon_intensity_tco2e_per_t"] == pytest.approx(1050.0 / 400.0)
     assert global_row["average_production_cost_usd_per_t"] == pytest.approx(650.0)
+
+
+def test_global_iron_routes_count_physical_output_once_and_keep_ccs_and_reductants(tmp_path):
+    rows = [
+        dict(
+            year=2025,
+            furnace_group_id="eu-bf",
+            iso3="DEU",
+            product="iron",
+            technology="BF",
+            chosen_reductant="coke+pci",
+            production=100e6,
+        ),
+        dict(
+            year=2025,
+            furnace_group_id="eu-bf",
+            iso3="DEU",
+            product="iron",
+            technology="BF",
+            chosen_reductant="coke+pci",
+            production=100e6,
+        ),
+        dict(
+            year=2025,
+            furnace_group_id="row-bf",
+            iso3="CHN",
+            product="iron",
+            technology="BF",
+            chosen_reductant="coke+pci",
+            production=200e6,
+        ),
+        dict(
+            year=2030,
+            furnace_group_id="gas",
+            iso3="USA",
+            product="iron",
+            technology="DRI",
+            chosen_reductant="natural_gas",
+            production=20e6,
+        ),
+        dict(
+            year=2030,
+            furnace_group_id="ccs",
+            iso3="USA",
+            product="iron",
+            technology="DRI+CCS",
+            chosen_reductant="natural_gas",
+            production=30e6,
+        ),
+        dict(
+            year=2030,
+            furnace_group_id="h2",
+            iso3="AUS",
+            product="iron",
+            technology="DRI",
+            chosen_reductant="hydrogen",
+            production=50e6,
+        ),
+        dict(
+            year=2030,
+            furnace_group_id="steel",
+            iso3="DEU",
+            product="steel",
+            technology="EAF",
+            chosen_reductant=None,
+            production=999e6,
+        ),
+        dict(
+            year=2060,
+            furnace_group_id="eu-bf",
+            iso3="DEU",
+            product="iron",
+            technology="BF",
+            chosen_reductant="coke+pci",
+            production=0,
+        ),
+    ]
+    path = tmp_path / "plants.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    result = calculate_global_iron_production_by_technology(ScenarioRun(0, "E-W", tmp_path, path))
+    routes = result.set_index(["year", "technology_route"])
+    assert routes.loc[(2025, "BF"), "production_mt"] == pytest.approx(300)
+    assert routes.loc[(2025, "BF"), "furnace_groups"] == 2
+    assert routes.loc[(2030, "DRI (natural gas)"), "production_mt"] == pytest.approx(20)
+    assert routes.loc[(2030, "DRI+CCS (natural gas)"), "production_mt"] == pytest.approx(30)
+    assert routes.loc[(2030, "DRI (hydrogen)"), "production_share_pct"] == pytest.approx(50)
+    assert result.groupby("year")["production_mt"].sum().to_dict() == {2025: 300, 2030: 100, 2060: 0}
+    assert pd.isna(routes.loc[(2060, "BF"), "production_share_pct"])
+
+
+def test_global_iron_without_reductants_still_counts_production(tmp_path):
+    path = tmp_path / "plants.csv"
+    pd.DataFrame([dict(year=2060, furnace_group_id="dri", product="iron", technology="DRI", production=5e6)]).to_csv(
+        path, index=False
+    )
+    result = calculate_global_iron_production_by_technology(ScenarioRun(1, "EC-W", tmp_path, path)).iloc[0]
+    assert result["technology_route"] == "DRI (unknown reductant)"
+    assert result["production_mt"] == pytest.approx(5)
+    assert result["scenario_index"] == 1
+
+
+def test_global_iron_matrix_uses_annual_stacked_bars_in_shared_scenario_order(tmp_path, monkeypatch):
+    from matplotlib.figure import Figure
+
+    figures = []
+    monkeypatch.setattr(Figure, "savefig", lambda self, *args, **kwargs: figures.append(self))
+    data = pd.DataFrame(
+        [
+            dict(
+                scenario_index=index, year=year, technology_route=route, production_t=volume * 1e6, production_mt=volume
+            )
+            for index in [0, 12]
+            for year in [2025, 2060]
+            for route, volume in [("BF", 300), ("DRI (hydrogen)", 100), ("DRI+CCS (natural gas)", 50)]
+        ]
+    )
+    plot_global_iron_production_by_technology(data, tmp_path / "matrix.png")
+    figure = figures[0]
+    assert figure.axes[0].get_title() == "E-WCS"
+    assert figure.axes[12].get_title() == "E-W"
+    assert "unavailable" in figure.axes[1].get_title()
+    for axis in (figure.axes[0], figure.axes[12]):
+        assert sum(patch.get_height() for patch in axis.patches) == pytest.approx(900)
+        assert max(patch.get_y() + patch.get_height() for patch in axis.patches) == pytest.approx(450)
+        assert any(patch.get_hatch() == "///" for patch in axis.patches)
+        assert 2060 in axis.get_xticks()
+    assert {text.get_text() for text in figure.legends[0].get_texts()} == {
+        "BF",
+        "DRI (hydrogen)",
+        "DRI+CCS (natural gas)",
+    }

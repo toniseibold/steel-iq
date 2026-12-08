@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .figure_export import save_figure
+
 import argparse
 import math
 import re
@@ -24,7 +26,9 @@ from .route_classification import (
     CARBON_ROUTE_COMMODITIES,
     CARBON_ROUTE_HATCHES,
     CARBON_ROUTE_LABELS,
+    TECHNOLOGY_ROUTE_COLOURS,
     source_route_lookup,
+    technology_route_label,
 )
 
 
@@ -445,7 +449,7 @@ def draw_trade_map(
         fontsize=8,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -510,6 +514,110 @@ def calculate_production_metrics(run: ScenarioRun, years: Iterable[int]) -> pd.D
     return pd.DataFrame.from_records(records)
 
 
+def calculate_global_iron_production_by_technology(run: ScenarioRun) -> pd.DataFrame:
+    """Aggregate physical iron output once per furnace-year across all countries.
+
+    Feedstock rows repeat furnace output. DRI is split by reductant while
+    retaining technology variants such as CCS and ESF in the route labels.
+    """
+    columns = ["year", "furnace_group_id", "product", "technology", "chosen_reductant", "production"]
+    plants = pd.read_csv(run.plants_csv, usecols=lambda column: column in columns, low_memory=False)
+    if missing := set(columns) - {"chosen_reductant"} - set(plants.columns):
+        raise ValueError(f"{run.plants_csv} is missing columns: {', '.join(sorted(missing))}")
+    plants = plants[plants["product"].astype(str).str.strip().str.casefold().eq("iron")].copy()
+    plants["year"] = pd.to_numeric(plants["year"], errors="coerce")
+    plants = plants.dropna(subset=["year"]).drop_duplicates(["year", "furnace_group_id"])
+    plants["year"] = plants["year"].astype(int)
+    plants["production"] = pd.to_numeric(plants["production"], errors="coerce").fillna(0.0).clip(lower=0.0)
+    plants["technology"] = (
+        plants["technology"].fillna("Unknown").astype(str).str.strip().str.upper().replace("", "Unknown")
+    )
+    if "chosen_reductant" not in plants:
+        plants["chosen_reductant"] = ""
+    plants["chosen_reductant"] = plants["chosen_reductant"].fillna("").astype(str).str.strip().str.casefold()
+    plants["technology_route"] = [
+        technology_route_label(tech, reductant).replace("DRI", tech, 1) if tech.startswith("DRI") else tech
+        for tech, reductant in zip(plants["technology"], plants["chosen_reductant"])
+    ]
+    result = plants.groupby(["year", "technology", "chosen_reductant", "technology_route"], as_index=False).agg(
+        production_t=("production", "sum"), furnace_groups=("furnace_group_id", "nunique")
+    )
+    result["production_mt"] = result["production_t"] / 1e6
+    totals = result.groupby("year")["production_t"].transform("sum")
+    result["production_share_pct"] = result["production_t"].div(totals.where(totals.gt(0))) * 100.0
+    result.insert(0, "scenario_title", run.title)
+    result.insert(0, "scenario_index", run.index)
+    return result
+
+
+def plot_global_iron_production_by_technology(data: pd.DataFrame, output_path: Path) -> None:
+    """Draw annual stacked bars in the shared 4×4 scenario order, in Mt/year."""
+    years = sorted(data["year"].unique())
+    produced = data[data["production_t"].gt(0)]
+    technologies = sorted(produced["technology_route"].unique())
+    colours = {}
+    for index, route in enumerate(technologies):
+        base = route.replace("+CCS", "")
+        if "+ESF" in base:
+            colours[route] = {
+                "DRI+ESF (hydrogen)": "#08519c",
+                "DRI+ESF (natural gas)": "#b8860b",
+                "DRI+ESF (coal)": "#543005",
+            }.get(base, "#969696")
+        else:
+            colours[route] = TECHNOLOGY_ROUTE_COLOURS.get(
+                base, TECHNOLOGY_COLOURS.get(base, plt.get_cmap("tab20")(index % 20))
+            )
+    annual = data.groupby(["scenario_index", "year"])["production_mt"].sum()
+    ymax = max(float(annual.max()) * 1.08 if not annual.empty else 1.0, 1.0)
+    fig, axes = plt.subplots(4, 4, figsize=(17, 14), dpi=180, sharex=True, sharey=True)
+    fig.suptitle("Global iron production by technology", fontsize=18)
+    for position, (scenario_index, axis) in enumerate(zip(SCENARIO_GRID_ORDER, axes.flat)):
+        selected = data[data["scenario_index"].eq(scenario_index)]
+        axis.set_title(SCENARIO_TITLES[scenario_index])
+        if selected.empty:
+            axis.set_title(f"{SCENARIO_TITLES[scenario_index]} — unavailable")
+            axis.axis("off")
+            continue
+        table = selected.pivot_table(
+            index="year", columns="technology_route", values="production_mt", aggfunc="sum", fill_value=0.0
+        )
+        table = table.reindex(index=years, columns=technologies, fill_value=0.0)
+        bottom = np.zeros(len(years))
+        for route in technologies:
+            volumes = table[route].to_numpy()
+            axis.bar(
+                years,
+                volumes,
+                bottom=bottom,
+                width=0.85,
+                color=colours[route],
+                hatch="///" if "+CCS" in route else "",
+                edgecolor="#555555" if "+CCS" in route else "white",
+                linewidth=0.15,
+            )
+            bottom += volumes
+        axis.set_ylim(0, ymax)
+        axis.grid(axis="y", linestyle="--", linewidth=0.5, alpha=0.4)
+        axis.set_axisbelow(True)
+        axis.set_xticks([year for year in years if year % 5 == 0] or years)
+        axis.tick_params(axis="x", labelrotation=45)
+        if position % 4 == 0:
+            axis.set_ylabel("Iron production [Mt/a]")
+        if position // 4 == 3:
+            axis.set_xlabel("Year")
+    handles = [
+        Patch(facecolor=colours[route], label=route, hatch="///" if "+CCS" in route else "") for route in technologies
+    ]
+    if handles:
+        fig.legend(handles=handles, loc="lower center", ncol=min(5, len(handles)), frameon=False)
+    legend_rows = math.ceil(len(handles) / 5)
+    fig.tight_layout(rect=(0, 0.025 + 0.025 * legend_rows, 1, 0.96))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
 def draw_scenario_matrix(
     metrics: pd.DataFrame,
     scope: str,
@@ -521,7 +629,7 @@ def draw_scenario_matrix(
     products = ("iron", "steel")
     selected = metrics[metrics["scope"] == scope]
     fig, axes = plt.subplots(
-        len(years), len(products), figsize=(15, 10), dpi=180, squeeze=False, constrained_layout=True
+        len(years), len(products), figsize=(15, 5 * len(years)), dpi=180, squeeze=False, constrained_layout=True
     )
     for row_index, year in enumerate(years):
         for column_index, product in enumerate(products):
@@ -560,7 +668,7 @@ def draw_scenario_matrix(
     fig.suptitle(f"{title} iron and steel {label.lower()}", fontsize=16)
     fig.supxlabel(label, fontsize=10)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -569,7 +677,7 @@ def run_analysis(
     *,
     output_dir: Path | None = None,
     trade_year: int = 2050,
-    matrix_years: Iterable[int] = (2040, 2050),
+    matrix_years: Iterable[int] = (2040, 2050, 2060),
     skip_runs: Iterable[int] = (11,),
 ) -> list[Path]:
     """Generate all requested CSV tables, trade maps, and scenario matrices."""
@@ -580,11 +688,13 @@ def run_analysis(
     continents = _continent_lookup()
     created: list[Path] = []
     metric_frames: list[pd.DataFrame] = []
+    iron_frames: list[pd.DataFrame] = []
     label_rows: list[dict[str, object]] = []
 
     for run in runs:
         label_rows.append({"scenario_index": run.index, "scenario_title": run.title, "run_dir": str(run.run_dir)})
         metric_frames.append(calculate_production_metrics(run, matrix_years))
+        iron_frames.append(calculate_global_iron_production_by_technology(run))
         trade_csv = run.run_dir / "TM" / f"steel_trade_allocations_{trade_year}.csv"
         if not trade_csv.is_file():
             continue
@@ -613,6 +723,12 @@ def run_analysis(
     metrics_path = destination / "production_carbon_intensity_and_cost.csv"
     metrics.to_csv(metrics_path, index=False)
     created.extend([labels_path, metrics_path])
+    iron_production = pd.concat(iron_frames, ignore_index=True)
+    iron_csv = destination / "global_iron_production_by_technology.csv"
+    iron_plot = destination / "global_iron_production_by_technology_scenario_matrix.png"
+    iron_production.to_csv(iron_csv, index=False)
+    plot_global_iron_production_by_technology(iron_production, iron_plot)
+    created.extend([iron_csv, iron_plot])
     # Keep the historical ``eu27`` filename slug so existing reports and links
     # continue to resolve; the figure title states the expanded scope explicitly.
     for scope, slug in ((EUROPE_ANALYSIS_LABEL, "eu27"), ("Global", "global")):
@@ -631,7 +747,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("results_dir", type=Path, help="Directory containing master_input_0 ... master_input_15")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--trade-year", type=int, default=2050)
-    parser.add_argument("--matrix-years", type=int, nargs="+", default=[2040, 2050])
+    parser.add_argument("--matrix-years", type=int, nargs="+", default=[2040, 2050, 2060])
     parser.add_argument("--skip-runs", type=int, nargs="*", default=[])
     return parser
 

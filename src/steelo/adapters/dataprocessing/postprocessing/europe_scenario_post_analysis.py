@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .figure_export import save_figure
+
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +38,7 @@ Y_LABELS = ("W", "WC", "WS", "WCS")
 POLICY_LABELS = ("", "Carbon Tax", "Subsidies", "C+S")
 GRID_COLUMN_POLICY_LABELS = ("", "Subsidies", "Carbon Tax", "C+S")
 GRID_ROW_POLICY_LABELS = ("C+S", "Carbon Tax", "Subsidies", "")
+DEFAULT_SCENARIO_GRID = tuple(tuple(SCENARIO_GRID_ORDER[row : row + 4]) for row in range(0, 16, 4))
 METALLIC_INPUTS = {
     "scrap",
     "hot_metal",
@@ -64,6 +67,11 @@ STEEL_TECHNOLOGY_COLOURS = {
     "BOF": "#e45756",
     "EAF": "#54a24b",
     "EAF scrap": "#a6dda0",
+}
+STEEL_TRADE_LABELS = {
+    "steel_primary": "Primary steel",
+    "steel_secondary": "Secondary steel",
+    "steel_unknown": "Steel (unknown origin)",
 }
 CARBON_STORED = "carbon_breakdown - co2_stored"
 CARBON_UTILISED = "carbon_breakdown - co2_utilised"
@@ -165,11 +173,16 @@ def _steel_origin_by_year(plants_csv: Path) -> pd.DataFrame:
     missing = set(columns) - set(plants.columns)
     if missing:
         raise ValueError(f"{plants_csv} is missing columns: {', '.join(sorted(missing))}")
+    return _steel_origin(plants)
+
+
+def _steel_origin(plants: pd.DataFrame) -> pd.DataFrame:
+    """Use each furnace's annual metallic charge mix to apportion its output."""
     steel = plants[plants["product"].astype(str).str.casefold().eq("steel")].copy()
-    steel["feedstock"] = steel["feedstock"].fillna("").astype(str).str.casefold()
+    steel["feedstock"] = steel["feedstock"].fillna("").astype(str).str.strip().str.casefold()
     steel["demand"] = pd.to_numeric(steel["demand"], errors="coerce").fillna(0.0).clip(lower=0.0)
     metadata = steel.drop_duplicates(["year", "furnace_group_id"])[
-        ["year", "region", "iso3", "furnace_group_id", "production"]
+        [column for column in ("year", "region", "iso3", "furnace_group_id", "production") if column in steel]
     ].copy()
     metadata["production"] = pd.to_numeric(metadata["production"], errors="coerce").fillna(0.0)
     metallic = steel[steel["feedstock"].isin(METALLIC_INPUTS)].copy()
@@ -187,6 +200,56 @@ def _steel_origin_by_year(plants_csv: Path) -> pd.DataFrame:
     data["steel_secondary_mt"] = data["production"] * data["secondary_share"] / 1e6
     data["steel_primary_mt"] = data["production"] * (1.0 - data["secondary_share"]) / 1e6
     return data
+
+
+def _split_steel_trade(trade: pd.DataFrame, origins: pd.DataFrame, year: int) -> pd.DataFrame:
+    """Apportion every steel flow by its source furnace's annual scrap share.
+
+    This assumes the furnace's charge mix applies to all its customers. It is
+    an attribution of mixed output, rather than tracing individual steel tonnes.
+    Missing source records or positive metallic inputs remain explicitly unknown.
+    """
+    trade = trade.copy()
+    trade["steel_origin"] = "not_applicable"
+    steel = trade["commodity"].astype(str).str.casefold().eq("steel")
+    if not steel.any():
+        return trade
+    shares = origins.loc[
+        origins["year"].eq(year) & origins["metallic_demand"].gt(0),
+        ["furnace_group_id", "secondary_share"],
+    ].copy()
+    shares["furnace_group_id"] = shares["furnace_group_id"].astype(str)
+    share_by_source = shares.set_index("furnace_group_id")["secondary_share"]
+    secondary = trade.loc[steel, "source_id"].astype(str).map(share_by_source)
+    unknown = trade.loc[secondary[secondary.isna()].index].copy()
+    unknown["steel_origin"] = "unknown"
+    known = trade.loc[secondary.dropna().index]
+    parts = [trade.loc[~steel], unknown]
+    for origin, fraction in (("primary", 1.0 - secondary), ("secondary", secondary)):
+        part = known.copy()
+        part["steel_origin"] = origin
+        part["allocated_volume"] *= fraction.loc[part.index]
+        parts.append(part[part["allocated_volume"].ne(0)])
+    return pd.concat(parts, ignore_index=True)
+
+
+def _trade_plot_categories(data: pd.DataFrame) -> pd.DataFrame:
+    """Keep CSV commodities intact, and distinguish steel origins in the charts."""
+    data = data.copy()
+    if "steel_origin" in data:
+        steel = data["commodity"].eq("steel")
+        data.loc[steel, "commodity"] = "steel_" + data.loc[steel, "steel_origin"]
+    return data
+
+
+def _trade_colours(commodities: Iterable[str]) -> dict[str, str]:
+    colours = {
+        **COMMODITY_COLOURS,
+        "steel_primary": COMMODITY_COLOURS["steel"],
+        "steel_secondary": "#bdbdbd",
+        "steel_unknown": "#e5e5e5",
+    }
+    return {commodity: colours.get(commodity, "#bdbdbd") for commodity in commodities}
 
 
 def _iron_steel_equivalent_by_year(plants: pd.DataFrame) -> pd.DataFrame:
@@ -406,12 +469,24 @@ def calculate_primary_iron_self_sufficiency(
     return result.sort_values(["scenario_index", "year"]).reset_index(drop=True)
 
 
-def plot_primary_iron_self_sufficiency_matrix(data: pd.DataFrame, output_path: Path) -> None:
-    """Plot annual primary-iron self-sufficiency in the shared 4x4 scenario order."""
-    fig, axes = plt.subplots(4, 4, figsize=(16, 13), dpi=180, sharex=True, sharey=True)
+def plot_primary_iron_self_sufficiency_matrix(
+    data: pd.DataFrame, output_path: Path, *, scenario_grid: tuple[tuple[int, ...], ...] = DEFAULT_SCENARIO_GRID
+) -> None:
+    """Compare regional iron, regional primary steel, and net primary-steel supply."""
+    rows, columns = len(scenario_grid), len(scenario_grid[0])
+    order = [index for row in scenario_grid for index in row]
+    fig, axes = plt.subplots(
+        rows,
+        columns,
+        figsize=(16, 13) if rows == columns == 4 else (10, 8),
+        dpi=180,
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
     fig.suptitle(
         f"{EUROPE_ANALYSIS_LABEL} primary-iron self-sufficiency\n"
-        "Steel-equivalent primary iron production / regional steel demand",
+        "Primary iron and steel as shares of regional steel demand",
         fontsize=17,
     )
     all_years = sorted(pd.to_numeric(data["year"], errors="coerce").dropna().astype(int).unique())
@@ -419,20 +494,33 @@ def plot_primary_iron_self_sufficiency_matrix(data: pd.DataFrame, output_path: P
     if all_years and not year_ticks:
         year_ticks = all_years
 
-    for position, (index, axis) in enumerate(zip(SCENARIO_GRID_ORDER, axes.flat)):
+    for position, (index, axis) in enumerate(zip(order, axes.flat)):
         selected = data[data["scenario_index"].eq(index)].sort_values("year")
         if selected.empty:
             axis.axis("off")
             axis.set_title(f"{SCENARIO_TITLES[index]} — unavailable")
             continue
-        axis.plot(
-            selected["year"],
-            selected["primary_iron_self_sufficiency_pct"],
-            color="#1f78b4",
-            marker="o",
-            markersize=2.8,
-            linewidth=1.6,
-        )
+        for column, label, colour, style in (
+            ("primary_iron_self_sufficiency_pct", "Regional primary iron (steel equivalent)", "#1f78b4", "-"),
+            ("primary_steel_production_share_pct", "Primary steel produced in region", "#636363", "--"),
+            (
+                "primary_steel_demand_coverage_pct",
+                "Primary steel available (production + imports − exports)",
+                "#33a02c",
+                "-.",
+            ),
+        ):
+            if column in selected:
+                axis.plot(
+                    selected["year"],
+                    selected[column],
+                    color=colour,
+                    linestyle=style,
+                    marker="o",
+                    markersize=2.0,
+                    linewidth=1.6,
+                    label=label,
+                )
         axis.set_title(SCENARIO_TITLES[index])
         axis.set_ylim(0.0, 100.0)
         axis.yaxis.set_major_formatter(PercentFormatter(xmax=100.0, decimals=0))
@@ -440,16 +528,72 @@ def plot_primary_iron_self_sufficiency_matrix(data: pd.DataFrame, output_path: P
         axis.set_axisbelow(True)
         if year_ticks:
             axis.set_xticks(year_ticks)
-        if position % 4 == 0:
-            axis.set_ylabel("Self-sufficiency")
-        if position // 4 == 3:
+        if position % columns == 0:
+            axis.set_ylabel("Share of steel demand")
+        if position // columns == rows - 1:
             axis.set_xlabel("Year")
         else:
             axis.tick_params(axis="x", labelbottom=False)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    handles, labels = next((axis.get_legend_handles_labels() for axis in axes.flat if axis.lines), ([], []))
+    if handles:
+        fig.legend(handles, labels, loc="lower center", ncol=1, frameon=False, fontsize=10)
+    fig.tight_layout(rect=(0, 0.075, 1, 0.94))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
+
+
+def add_primary_steel_demand_coverage(
+    self_sufficiency: pd.DataFrame, production: pd.DataFrame, trade_totals: pd.DataFrame
+) -> pd.DataFrame:
+    """Add primary-steel production and net supply relative to regional demand.
+
+    Regional steel production includes steel made from imported iron intermediates.
+    Finished primary-steel imports are added and exports removed to estimate the
+    primary share serving regional demand. Charts cap shares at 100%; CSV ratios
+    and volumes retain surpluses. Missing or unclassified trade leaves coverage
+    unknown, rather than silently assuming zero primary-steel imports or exports.
+    """
+    keys = ["scenario_index", "year"]
+    required = {
+        "production": (production, {*keys, "steel_primary_mt"}),
+        "trade": (trade_totals, {*keys, "commodity", "steel_origin", "imports_t", "exports_t"}),
+    }
+    for name, (frame, columns) in required.items():
+        if missing := columns - set(frame.columns):
+            raise ValueError(f"{name.title()} data is missing columns: {', '.join(sorted(missing))}")
+    result = self_sufficiency.merge(
+        production[[*keys, "steel_primary_mt"]].rename(columns={"steel_primary_mt": "primary_steel_production_mt"}),
+        on=keys,
+        how="left",
+        validate="one_to_one",
+    )
+    trade = trade_totals.copy()
+    primary = trade["commodity"].eq("steel") & trade["steel_origin"].eq("primary")
+    unknown = trade["commodity"].eq("steel") & ~trade["steel_origin"].isin(["primary", "secondary"])
+    trade["primary_steel_imports_mt"] = trade["imports_t"].where(primary, 0.0) / 1e6
+    trade["primary_steel_exports_mt"] = trade["exports_t"].where(primary, 0.0) / 1e6
+    trade["unclassified_steel_trade_mt"] = (trade["imports_t"] + trade["exports_t"]).where(unknown, 0.0) / 1e6
+    volumes = ["primary_steel_imports_mt", "primary_steel_exports_mt", "unclassified_steel_trade_mt"]
+    result = result.merge(
+        trade.groupby(keys, as_index=False)[volumes].sum(), on=keys, how="left", validate="one_to_one"
+    )
+    result["primary_steel_available_mt"] = (
+        result["primary_steel_production_mt"] + result["primary_steel_imports_mt"] - result["primary_steel_exports_mt"]
+    )
+    positive_demand = result["steel_demand_mt"].gt(0)
+    result["primary_steel_production_to_demand_ratio"] = result["primary_steel_production_mt"] / result[
+        "steel_demand_mt"
+    ].where(positive_demand)
+    result["primary_steel_available_to_demand_ratio"] = result["primary_steel_available_mt"] / result[
+        "steel_demand_mt"
+    ].where(positive_demand & result["unclassified_steel_trade_mt"].eq(0))
+    for ratio, percentage in (
+        ("primary_steel_production_to_demand_ratio", "primary_steel_production_share_pct"),
+        ("primary_steel_available_to_demand_ratio", "primary_steel_demand_coverage_pct"),
+    ):
+        result[percentage] = result[ratio].clip(lower=0.0, upper=1.0) * 100.0
+    return result
 
 
 def load_europe_technology_portfolio(
@@ -627,7 +771,7 @@ def plot_europe_technology_capacity_matrix(
     fig.legend(handles=handles, loc="lower center", ncol=max(1, len(handles)), frameon=False)
     fig.tight_layout(rect=(0, 0.05, 1, 0.97))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -638,8 +782,25 @@ def collect_europe_trade(
     all_flows: list[pd.DataFrame] = []
     for scenario in scenarios:
         europe = _europe_iso3(scenario, include_ukraine)
-        plant_columns = ["year", "furnace_group_id", "technology", "chosen_reductant"]
+        plant_columns = [
+            "year",
+            "furnace_group_id",
+            "technology",
+            "chosen_reductant",
+            "region",
+            "iso3",
+            "product",
+            "production",
+            "feedstock",
+            "demand",
+        ]
         plants = pd.read_csv(scenario.plants_csv, usecols=lambda column: column in plant_columns, low_memory=False)
+        origin_columns = {"year", "furnace_group_id", "product", "production", "feedstock", "demand"}
+        origins = (
+            _steel_origin(plants)
+            if origin_columns.issubset(plants.columns)
+            else pd.DataFrame(columns=["year", "furnace_group_id", "metallic_demand", "secondary_share"])
+        )
         for path in sorted((scenario.run_dir / "TM").glob("steel_trade_allocations_*.csv")):
             try:
                 year = int(path.stem.rsplit("_", 1)[1])
@@ -668,6 +829,7 @@ def collect_europe_trade(
             boundary["year"] = year
             boundary["scenario_index"] = scenario.index
             boundary["scenario_title"] = scenario.title
+            boundary = _split_steel_trade(boundary, origins, year)
             all_flows.append(
                 boundary.groupby(
                     [
@@ -679,6 +841,7 @@ def collect_europe_trade(
                         "country_to",
                         "commodity",
                         "carbon_route",
+                        "steel_origin",
                     ],
                     as_index=False,
                 )["allocated_volume"]
@@ -689,7 +852,7 @@ def collect_europe_trade(
         return pd.DataFrame(), pd.DataFrame()
     flows = pd.concat(all_flows, ignore_index=True)
     totals = flows.pivot_table(
-        index=["scenario_index", "scenario_title", "year", "commodity", "carbon_route"],
+        index=["scenario_index", "scenario_title", "year", "commodity", "carbon_route", "steel_origin"],
         columns="direction",
         values="volume_t",
         aggfunc="sum",
@@ -708,14 +871,37 @@ def aggregate_trade_partners(flows: pd.DataFrame, threshold_t: float = 1e6) -> p
     data = flows.copy()
     if "carbon_route" not in data:
         data["carbon_route"] = "not_applicable"
+    if "steel_origin" not in data:
+        data["steel_origin"] = np.where(data["commodity"].eq("steel"), "unknown", "not_applicable")
     data["partner_country"] = data["country_from"].where(data["direction"].eq("import"), data["country_to"])
     data = data.groupby(
-        ["scenario_index", "scenario_title", "year", "direction", "commodity", "carbon_route", "partner_country"],
+        [
+            "scenario_index",
+            "scenario_title",
+            "year",
+            "direction",
+            "commodity",
+            "carbon_route",
+            "steel_origin",
+            "partner_country",
+        ],
         as_index=False,
     )["volume_t"].sum()
-    data["country_plot"] = data["partner_country"].where(data["volume_t"].gt(threshold_t), "Rest")
+    partner_volume = data.groupby(
+        ["scenario_index", "year", "direction", "commodity", "carbon_route", "partner_country"]
+    )["volume_t"].transform("sum")
+    data["country_plot"] = data["partner_country"].where(partner_volume.gt(threshold_t), "Rest")
     return data.groupby(
-        ["scenario_index", "scenario_title", "year", "direction", "commodity", "carbon_route", "country_plot"],
+        [
+            "scenario_index",
+            "scenario_title",
+            "year",
+            "direction",
+            "commodity",
+            "carbon_route",
+            "steel_origin",
+            "country_plot",
+        ],
         as_index=False,
     )["volume_t"].sum()
 
@@ -726,16 +912,29 @@ def _scenario_axes(title: str, figsize: tuple[float, float] = (16, 15)) -> tuple
     return fig, axes
 
 
-def plot_production_matrices(data: pd.DataFrame, years: Iterable[int], output_path: Path) -> None:
+def plot_production_matrices(
+    data: pd.DataFrame,
+    years: Iterable[int],
+    output_path: Path,
+    *,
+    scenario_grid: tuple[tuple[int, ...], ...] = DEFAULT_SCENARIO_GRID,
+    colour_reference: pd.DataFrame | None = None,
+) -> None:
     metrics = {
         "iron_production_mt": "Iron production",
         "steel_primary_mt": "Primary steel production",
         "steel_secondary_mt": "Secondary steel production",
     }
     years = tuple(years)
-    fig, axes = plt.subplots(len(years), len(metrics), figsize=(15, 9), dpi=180, squeeze=False, constrained_layout=True)
+    row_labels = [Y_LABELS[row[0] // 4] for row in scenario_grid]
+    column_labels = [X_LABELS[index % 4] for index in scenario_grid[0]]
+    row_policies = [GRID_ROW_POLICY_LABELS[SCENARIO_ROW_LABELS.index(label)] for label in row_labels]
+    column_policies = [GRID_COLUMN_POLICY_LABELS[SCENARIO_COLUMN_LABELS.index(label)] for label in column_labels]
+    fig, axes = plt.subplots(
+        len(years), len(metrics), figsize=(15, 4.5 * len(years)), dpi=180, squeeze=False, constrained_layout=True
+    )
     for column, (metric, label) in enumerate(metrics.items()):
-        values = data[metric].dropna().to_numpy(dtype=float)
+        values = (data if colour_reference is None else colour_reference)[metric].dropna().to_numpy(dtype=float)
         vmax = max(float(values.max()) if values.size else 1.0, 1.0)
         positive = values[values > 0]
         linear_width = max(float(np.median(positive)) * 0.2 if positive.size else 1.0, 1.0)
@@ -744,20 +943,20 @@ def plot_production_matrices(data: pd.DataFrame, years: Iterable[int], output_pa
             axis = axes[row, column]
             selected = data[data["year"] == year]
             matrix = selected.pivot(index="y", columns="x", values=metric).reindex(
-                index=SCENARIO_ROW_LABELS,
-                columns=SCENARIO_COLUMN_LABELS,
+                index=row_labels,
+                columns=column_labels,
             )
             cmap = plt.get_cmap("RdYlGn").copy()
             cmap.set_bad("#D9D9D9")
             image = axis.imshow(np.ma.masked_invalid(matrix.to_numpy(dtype=float)), cmap=cmap, norm=norm)
-            axis.set_xticks(range(4), GRID_COLUMN_POLICY_LABELS, rotation=40, ha="right")
-            axis.set_yticks(range(4), GRID_ROW_POLICY_LABELS)
+            axis.set_xticks(range(len(column_labels)), column_policies, rotation=40, ha="right")
+            axis.set_yticks(range(len(row_labels)), row_policies)
             axis.set_title(f"{label} — {year}")
             axis.set_xlabel("Europe")
             if column == 0:
                 axis.set_ylabel("World")
-            for r in range(4):
-                for c in range(4):
+            for r in range(len(row_labels)):
+                for c in range(len(column_labels)):
                     value = matrix.iloc[r, c]
                     text = f"{value:.1f}" if pd.notna(value) else "N/A"
                     axis.text(c, r, text, ha="center", va="center", fontsize=8)
@@ -765,7 +964,7 @@ def plot_production_matrices(data: pd.DataFrame, years: Iterable[int], output_pa
             colorbar.set_label("Production [Mt/a]", fontsize=8)
             colorbar.ax.tick_params(labelsize=7)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -776,15 +975,21 @@ def plot_net_trade_matrix(
     *,
     include_ore: bool = False,
     label_threshold_mt: float = 20.0,
+    scenario_grid: tuple[tuple[int, ...], ...] = DEFAULT_SCENARIO_GRID,
+    y_limits: tuple[float, float] | None = None,
 ) -> None:
     years = tuple(years)
-    data = totals.copy()
+    data = _trade_plot_categories(totals)
+    data = data[data["commodity"].ne("co2_stored")]
     if not include_ore:
         data = data[~data["commodity"].astype(str).str.startswith("io_")]
     commodities = sorted(data["commodity"].unique())
-    colours = {commodity: COMMODITY_COLOURS.get(commodity, "#bdbdbd") for commodity in commodities}
-    fig, axes = _scenario_axes(f"{EUROPE_ANALYSIS_LABEL} net trade by commodity")
-    for position, (index, axis) in enumerate(zip(SCENARIO_GRID_ORDER, axes.flat)):
+    colours = _trade_colours(commodities)
+    rows, columns = len(scenario_grid), len(scenario_grid[0])
+    order = [index for row in scenario_grid for index in row]
+    fig, axes = plt.subplots(rows, columns, figsize=(16, 15) if rows == columns == 4 else (10, 10), squeeze=False)
+    fig.suptitle(f"{EUROPE_ANALYSIS_LABEL} net trade by commodity", fontsize=17)
+    for position, (index, axis) in enumerate(zip(order, axes.flat)):
         selected = data[data["scenario_index"] == index]
         if selected.empty:
             axis.axis("off")
@@ -809,9 +1014,9 @@ def plot_net_trade_matrix(
         axis.set_axisbelow(True)
         axis.set_title(SCENARIO_TITLES[index])
         axis.set_xlabel("")
-        if position % 4 == 0:
+        if position % columns == 0:
             axis.set_ylabel("Net imports [Mt/a]")
-        if position // 4 != 3:
+        if position // columns != rows - 1:
             axis.set_xticklabels([])
         for patch in axis.patches:
             height = patch.get_height()
@@ -824,7 +1029,19 @@ def plot_net_trade_matrix(
                     va="center",
                     fontsize=6,
                 )
-    handles = [Patch(facecolor=colours[name], label=name.replace("_", " ").title()) for name in commodities]
+    # Share limits within each visual 2-by-2 quadrant of the scenario matrix.
+    for row in range(0, rows, 2):
+        for column in range(0, columns, 2):
+            quadrant = [axis for axis in axes[row : row + 2, column : column + 2].flat if axis.axison]
+            if quadrant:
+                lower = min(axis.get_ylim()[0] for axis in quadrant)
+                upper = max(axis.get_ylim()[1] for axis in quadrant)
+                for axis in quadrant:
+                    axis.set_ylim(*(y_limits or (lower, upper)))
+    handles = [
+        Patch(facecolor=colours[name], label=STEEL_TRADE_LABELS.get(name, name.replace("_", " ").title()))
+        for name in commodities
+    ]
     iron_routes = sorted(set(data["carbon_route"]) - {"not_applicable"})
     handles += [
         Patch(
@@ -835,10 +1052,16 @@ def plot_net_trade_matrix(
         )
         for route in iron_routes
     ]
-    fig.legend(handles=handles, loc="lower center", ncol=min(6, len(handles)), frameon=False)
-    fig.tight_layout(rect=(0, 0.06, 1, 0.97))
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        ncol=min(3 if columns == 2 else 6, len(handles)),
+        frameon=False,
+        fontsize=8 if columns == 2 else 10,
+    )
+    fig.tight_layout(rect=(0, 0.12 if columns == 2 else 0.06, 1, 0.97))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -849,9 +1072,9 @@ def plot_trade_partner_matrix(
     *,
     country_label_threshold_mt: float = 5.0,
 ) -> None:
-    data = partners[partners["year"] == year].copy()
+    data = _trade_plot_categories(partners[partners["year"] == year])
     commodities = sorted(data["commodity"].unique())
-    colours = {commodity: COMMODITY_COLOURS.get(commodity, "#bdbdbd") for commodity in commodities}
+    colours = _trade_colours(commodities)
     fig, axes = _scenario_axes(f"{EUROPE_ANALYSIS_LABEL} trade partners — {year}")
     for position, (index, axis) in enumerate(zip(SCENARIO_GRID_ORDER, axes.flat)):
         selected = data[data["scenario_index"] == index]
@@ -894,7 +1117,10 @@ def plot_trade_partner_matrix(
         axis.set_title(SCENARIO_TITLES[index])
         if position % 4 == 0:
             axis.set_ylabel("Imports (+) / exports (−) [Mt/a]")
-    handles = [Patch(facecolor=colours[name], label=name.replace("_", " ").title()) for name in commodities]
+    handles = [
+        Patch(facecolor=colours[name], label=STEEL_TRADE_LABELS.get(name, name.replace("_", " ").title()))
+        for name in commodities
+    ]
     iron_routes = sorted(set(data["carbon_route"]) - {"not_applicable"})
     handles += [
         Patch(
@@ -908,7 +1134,7 @@ def plot_trade_partner_matrix(
     fig.legend(handles=handles, loc="lower center", ncol=min(6, len(handles)), frameon=False)
     fig.tight_layout(rect=(0, 0.06, 1, 0.97))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    save_figure(fig, output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -919,9 +1145,9 @@ def run_europe_scenario_analysis(
     master_excel: Path = DEFAULT_MASTER_EXCEL,
     demand_scenario: str = "BAU",
     skip_runs: Iterable[int] = (),
-    production_years: Iterable[int] = (2040, 2050),
+    production_years: Iterable[int] = (2040, 2050, 2060),
     self_sufficiency_years: Iterable[int] = tuple(range(2025, 2061)),
-    trade_years: Iterable[int] = (2030, 2035, 2040, 2045, 2050),
+    trade_years: Iterable[int] = (2030, 2040, 2050, 2060),
     partner_year: int = 2050,
     portfolio_years: Iterable[int] = (2030, 2040, 2050, 2060),
     include_ukraine: bool = False,
@@ -962,7 +1188,9 @@ def run_europe_scenario_analysis(
         demand_scenario=demand_scenario,
         include_ukraine=include_ukraine,
     )
+    flows, totals = collect_europe_trade(scenarios, include_ukraine=include_ukraine)
     self_sufficiency = calculate_primary_iron_self_sufficiency(self_sufficiency_production, steel_demand)
+    self_sufficiency = add_primary_steel_demand_coverage(self_sufficiency, self_sufficiency_production, totals)
     self_sufficiency_path = destination / "europe_primary_iron_self_sufficiency.csv"
     self_sufficiency_plot = destination / "europe_primary_iron_self_sufficiency_scenario_matrix.png"
     self_sufficiency.to_csv(self_sufficiency_path, index=False)
@@ -990,7 +1218,6 @@ def run_europe_scenario_analysis(
     plot_europe_technology_capacity_matrix(portfolio, portfolio_years, "iron", iron_capacity_plot)
     plot_europe_technology_capacity_matrix(portfolio, portfolio_years, "steel", steel_capacity_plot)
 
-    flows, totals = collect_europe_trade(scenarios, include_ukraine=include_ukraine)
     flows_path = destination / "europe_trade_flows.csv"
     totals_path = destination / "europe_trade_summary.csv"
     flows.to_csv(flows_path, index=False)
@@ -1027,9 +1254,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--master-excel", type=Path, default=DEFAULT_MASTER_EXCEL)
     parser.add_argument("--demand-scenario", default="BAU")
     parser.add_argument("--skip-runs", type=int, nargs="*", default=[])
-    parser.add_argument("--production-years", type=int, nargs="+", default=[2040, 2050])
+    parser.add_argument("--production-years", type=int, nargs="+", default=[2040, 2050, 2060])
     parser.add_argument("--self-sufficiency-years", type=int, nargs="+", default=list(range(2025, 2061)))
-    parser.add_argument("--trade-years", type=int, nargs="+", default=[2030, 2035, 2040, 2045, 2050])
+    parser.add_argument("--trade-years", type=int, nargs="+", default=[2030, 2040, 2050, 2060])
     parser.add_argument("--partner-year", type=int, default=2050)
     parser.add_argument("--portfolio-years", type=int, nargs="+", default=[2030, 2040, 2050, 2060])
     parser.add_argument("--include-ukraine", action="store_true")

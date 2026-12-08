@@ -378,7 +378,7 @@ def draw_greenfield_map(
     """Draw the final all-years global bubble map."""
     fig = _greenfield_figure(summary, shapefile, title=title)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

@@ -674,7 +674,7 @@ def _draw_map(
         color="#444444",
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -861,7 +861,7 @@ def _draw_steel_origin_transition(data: pd.DataFrame, scope: str, output_path: P
         color="#555555",
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

@@ -365,7 +365,7 @@ def _save_heatmap(data: pd.DataFrame, value_column: str, title: str, output_path
     colorbar.ax.set_ylabel(value_column.replace("_", " "))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -406,7 +406,7 @@ def _save_trade_lines(data: pd.DataFrame, output_path: Path, commodity: str) -> 
     )
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -433,7 +433,7 @@ def _save_scatter(data: pd.DataFrame, output_path: Path, commodity: str) -> None
     ax.legend(title="Year")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

@@ -283,7 +283,7 @@ def plot_price_matrices(data: pd.DataFrame, years: tuple[int, ...], output: Path
         "EU-only versus global H₂-DRI quota sourcing\nPositive premium means EU-only sourcing is more expensive",
         fontsize=16,
     )
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -316,7 +316,7 @@ def plot_2050_prices(data: pd.DataFrame, output: Path) -> None:
         ax.set_ylabel(ylabel)
         ax.grid(linestyle="--", alpha=0.35)
         ax.legend(frameon=False)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -380,7 +380,7 @@ def plot_prices_against_vanilla(
         ax.grid(linestyle="--", alpha=0.35)
         ax.legend(frameon=False, fontsize=8)
     fig.suptitle("Forced H₂-DRI quota runs compared with the specified vanilla simulation", fontsize=15)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -462,7 +462,7 @@ def export_merit_order(
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.96), h_pad=3.5)
-    fig.savefig(output_png, dpi=200, bbox_inches="tight")
+    fig.savefig(output_png, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -533,7 +533,7 @@ def plot_actual_built_merit_order(
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.96), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

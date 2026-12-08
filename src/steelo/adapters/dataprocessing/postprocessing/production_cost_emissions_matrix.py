@@ -276,7 +276,7 @@ def plot_metric_matrix(
         colorbar = fig.colorbar(image, ax=axes, location="bottom", shrink=0.55, pad=0.035, aspect=40)
         colorbar.set_label(colorbar_label)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

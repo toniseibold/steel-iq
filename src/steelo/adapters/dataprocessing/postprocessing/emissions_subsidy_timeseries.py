@@ -211,7 +211,7 @@ def _plot_emissions(summary: pd.DataFrame, scope: str, cumulative: bool, output_
     period = "Cumulative" if cumulative else "Annual"
     fig.suptitle(f"{period} iron + steel production emissions — {SCOPE_DISPLAY_NAMES[scope]}", fontsize=17)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -248,7 +248,7 @@ def _plot_subsidies(summary: pd.DataFrame, scope: str, output_path: Path) -> Non
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, -0.005), ncol=3, frameon=False)
     fig.suptitle(f"Annual iron + steel subsidies by type — {SCOPE_DISPLAY_NAMES[scope]}", fontsize=17)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -313,7 +313,7 @@ def _plot_eu_fiscal_balance(summary: pd.DataFrame, output_path: Path) -> None:
         fontsize=17,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 

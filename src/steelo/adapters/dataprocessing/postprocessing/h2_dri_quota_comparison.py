@@ -519,7 +519,7 @@ def plot_cost_curves(merit: pd.DataFrame, forced: pd.DataFrame, years: tuple[int
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -614,7 +614,7 @@ def plot_iron_cost_curves(
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -791,7 +791,7 @@ def plot_method_gap_decomposition(
         "Positive (red) = forced is more expensive; negative (blue) = forced is cheaper",
         fontsize=15,
     )
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -841,7 +841,7 @@ def plot_support_totals(comparison: pd.DataFrame, years: tuple[int, ...], output
         fontsize=15,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -891,7 +891,7 @@ def plot_iron_support_totals(comparison: pd.DataFrame, years: tuple[int, ...], o
         fontsize=15,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -959,7 +959,7 @@ def plot_actual_cost_support_totals(
         fontsize=15,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -1056,7 +1056,7 @@ def plot_total_steel_price_curves(
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -1152,7 +1152,7 @@ def plot_total_iron_price_curves(
         fontsize=16,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -1252,7 +1252,7 @@ def plot_actual_h2_dri_cost_curves(
         fontsize=15,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97), h_pad=4.0)
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -1324,7 +1324,7 @@ def plot_actual_h2_dri_cost_timeseries(
         fontsize=15,
     )
     fig.tight_layout(rect=(0, 0.025, 1, 0.97))
-    fig.savefig(output, dpi=200, bbox_inches="tight")
+    fig.savefig(output, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -1461,7 +1461,7 @@ def plot_h2_dri_location_maps(
             fontsize=17,
         )
         output = output_dir / f"h2_dri_location_comparison_{year}.png"
-        fig.savefig(output, dpi=200, bbox_inches="tight")
+        fig.savefig(output, dpi=300, bbox_inches="tight")
         plt.close(fig)
         outputs.append(output)
     return outputs

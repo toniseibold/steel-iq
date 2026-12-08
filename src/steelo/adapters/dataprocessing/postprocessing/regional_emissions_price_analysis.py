@@ -181,7 +181,7 @@ def _plot_scenario(data: pd.DataFrame, output_path: Path, years: Iterable[int]) 
     )
     fig.tight_layout(rect=(0, 0.03, 1, 0.97))
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
