@@ -1,0 +1,63 @@
+# Receive analysis data and compact diagnostics from cluster result directories.
+# Run locally with: rsync -azm --filter="merge $PWD/.syncignore-receive" HOST:RESULTS/ DEST/
+# This is an rsync filter file; use --filter="merge ...", not the upload .syncignore.
+# Unknown files are kept. Do not follow remote symlinks with -L/--copy-links.
+
+# Prune generated directories before walking their many small files.
+- plots/
+- viewer/
+- checkpoints/
+- __pycache__/
+- .ipynb_checkpoints/
+
+# Preparation/download caches can appear inside smoke-test result folders.
+- prep_*/
+- preparation_cache/
+- data_cache/
+- temp_prep/
+
+# Duplicated machine-specific latest-run links.
+- latest
+- output_latest
+
+# Preserve bounded log snapshots before excluding full, potentially huge logs.
++ **/live/run.stdout.log
++ **/live/run.stderr.log
++ **/live/python-stacks.log
+- *.log
+
+# Trade CSVs are retained; binary duplicates/state and solver dumps are skipped.
+- *.pkl
+- *.pickle
+- *.mps
+- *.lp
+
+# Raster diagnostics are not needed by the current CSV-based scenario analyses.
+- *.nc
+- *.nc4
+- *.tif
+- *.tiff
+- *.h5
+- *.hdf5
+
+# Also omit generated graphics outside plots/viewer (e.g. quota cost charts).
+- *.png
+- *.jpg
+- *.jpeg
+- *.gif
+- *.bmp
+- *.svg
+- *.pdf
+- *.html
+- *.htm
+
+# In-progress temporary files and receiver transfer fragments.
+- *.tmp
+- *.part
+- .nfs*
+- .rsync-partial/
+
+# Retained by default: post_processed_*.csv, plant_agent_fleet_decisions.csv,
+# TM/*.csv, data/*.csv, data/h2_dri_quota/*.csv, LCOE/LCOH CSVs,
+# simulation_config.json, preparation_metadata.json, live/provenance.json,
+# live/resources.jsonl, exit_status, Slurm .out/.err files and analysis CSVs.

@@ -40,3 +40,4 @@ trade_lp_variables.csv
 /master_input/
 /cluster/results*
 /live
+/documentation

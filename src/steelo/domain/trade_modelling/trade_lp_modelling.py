@@ -2020,10 +2020,15 @@ class TradeLPModel:
         solver = pyo.SolverFactory(_SOLVER_FACTORY_NAMES[self.solver])
         solver.options[_SOLVER_SEED_OPTION_NAMES[self.solver]] = self.random_seed
         solver.options.update(self.solver_options)
-        if self.solver == "gurobi" and (slurm_cpus := os.environ.get("SLURM_CPUS_PER_TASK")):
-            solver.options["Threads"] = int(slurm_cpus)
+        if slurm_cpus := os.environ.get("SLURM_CPUS_PER_TASK"):
+            thread_option = "Threads" if self.solver == "gurobi" else "threads"
+            solver.options[thread_option] = int(slurm_cpus)
+            logger.info(f"operation=solver_threads backend={self.solver} threads={slurm_cpus}")
         if self.solver == "highs":
-            solver.options["solver"] = solver_name
+            # The optional exact country cap introduces one binary at low quotas.
+            # HiPO/IPX are LP algorithms; let HiGHS choose its MIP solver here.
+            has_country_binary = hasattr(self.lp_model, "h2_dri_percentage_cap_active")
+            solver.options["solver"] = "choose" if has_country_binary else solver_name
             if relaxed_tolerances:
                 solver.options.update(self.fallback_solver_options)
                 logger.warning(

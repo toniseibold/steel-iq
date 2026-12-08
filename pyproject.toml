@@ -35,6 +35,7 @@ dependencies = [
     "ipython",
     "reverse-geocoder",
     "highspy[extras]>=1.15.1",
+    "gurobipy>=13.0.2",
     # Django Frontend
     "django",
     "django-environ",
@@ -55,9 +56,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Only needed when SimulationConfig.optimization_solver="gurobi" (or --optimization-solver
-# gurobi on the CLI). Install with `uv sync --extra gurobi`.
-gurobi = ["gurobipy>=13.0.2"]
+# Compatibility alias for existing `uv sync --extra gurobi` commands.
+# gurobipy is installed by a standard `uv sync` too.
+gurobi = []
 
 [build-system]
 requires = ["hatchling"]

@@ -74,3 +74,4 @@ experiments/
 # !/cluster/results/.gitkeep
 /plots
 /live
+/documentation
