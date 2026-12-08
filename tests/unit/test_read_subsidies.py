@@ -685,7 +685,7 @@ def test_read_subsidies_empty_subsidy_type_defaults_to_absolute():
 
 
 def test_read_subsidies_relative_percentage_conversion():
-    """Test that relative subsidy amounts are read as decimal fractions."""
+    """Relative Excel percentages are converted to internal decimal fractions."""
     # Arrange
     subsidies_df = _make_subsidies_df(
         [
@@ -695,7 +695,7 @@ def test_read_subsidies_relative_percentage_conversion():
                 "Technology": "DRI",
                 "Cost item": "capex",
                 "Subsidy type": "relative",
-                "Subsidy amount": 0.1,  # 10%
+                "Subsidy amount": 10,  # 10%
                 "Start year": 2025,
                 "End year": 2060,
             }
@@ -707,7 +707,7 @@ def test_read_subsidies_relative_percentage_conversion():
         mock_read.side_effect = [subsidies_df, _make_country_df(), _make_techno_df()]
         result = read_subsidies(Path("dummy.xlsx"))
 
-    # Assert - 0.1 stays 0.1
+    # Assert - 10% becomes 0.1
     assert len(result) == 1
     assert result[0].subsidy_amount == pytest.approx(0.1)
 
@@ -967,7 +967,7 @@ def test_read_subsidies_multiple_rows():
                 "Technology": "EAF",
                 "Cost item": "opex",
                 "Subsidy type": "relative",
-                "Subsidy amount": 0.15,
+                "Subsidy amount": 15,
                 "Start year": 2030,
                 "End year": 2060,
             },
@@ -1030,7 +1030,7 @@ def test_read_subsidies_electricity_cost_item():
                 "Technology": "DRI",
                 "Cost item": "electricity",
                 "Subsidy type": "relative",
-                "Subsidy amount": 0.05,
+                "Subsidy amount": 5,
                 "Start year": 2025,
                 "End year": 2060,
             }
@@ -1048,9 +1048,9 @@ def test_read_subsidies_electricity_cost_item():
     assert result[0].subsidy_amount == pytest.approx(0.05)
 
 
-@pytest.mark.parametrize("amount", [30, -25])
-def test_read_subsidies_relative_amount_outside_minus_one_to_one_warns(amount, caplog):
-    """A relative subsidy (30) or tax (-25) beyond 1 is likely a whole percentage: read as given, with a warning."""
+@pytest.mark.parametrize("amount", [20, 30, -25, 0.3])
+def test_read_subsidies_relative_amount_always_divided_by_100(amount, caplog):
+    """Divide every relative entry by 100, including negative and fractional percentages."""
     subsidies_df = _make_subsidies_df(
         [
             {
@@ -1070,5 +1070,5 @@ def test_read_subsidies_relative_amount_outside_minus_one_to_one_warns(amount, c
         mock_read.side_effect = [subsidies_df, _make_country_df(), _make_techno_df()]
         result = read_subsidies(Path("dummy.xlsx"))
 
-    assert [subsidy.subsidy_amount for subsidy in result] == [amount]
-    assert "outside -1 to 1" in caplog.text
+    assert [subsidy.subsidy_amount for subsidy in result] == pytest.approx([amount / 100])
+    assert "outside -100 to 100%" not in caplog.text

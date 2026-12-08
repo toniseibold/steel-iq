@@ -2285,7 +2285,7 @@ def read_subsidies(
     - Single 'Subsidy amount' + 'Subsidy type' columns
     - Technology wildcard matching (e.g., 'CCS*' matches all CCS technologies)
     - Cost item normalization (OPEX, CAPEX, COST OF DEBT)
-    - Relative amounts as decimal fractions (0.1 = 10%), read as given with a warning when outside -1 to 1;
+    - Relative amounts as percentages (20 = 20%), divided by 100 for the internal decimal fraction;
       cost-of-debt absolute amounts as percentage points (5 = 5 pp), converted to decimal internally
     - Location as a trade bloc, a bare iso3, or a sub-national geo_key ("CHN:CN-HE")
 
@@ -2379,16 +2379,13 @@ def read_subsidies(
         if subsidy_type is None:
             continue
 
-        # - Relative subsidies: already a decimal fraction (e.g., 0.1 = 10%)
+        # - Relative subsidies: percentage to decimal (e.g., 20 -> 0.20)
         # - Cost of debt absolute: percentage points to decimal (e.g., 5 -> 0.05)
         # - Other absolute subsidies: keep as-is (e.g., USD/t output)
         if subsidy_type == "relative":
-            subsidy_amount = float(subsidy_amount)
+            subsidy_amount = float(subsidy_amount) / 100
             if abs(subsidy_amount) > 1:
-                logger.warning(
-                    f"Row {_index}: relative subsidy amount {subsidy_amount} is outside -1 to 1 — "
-                    "relative amounts are decimal fractions (0.3 = 30%), not percentages"
-                )
+                logger.warning(f"Row {_index}: relative subsidy amount {subsidy_amount * 100}% is outside -100 to 100%")
         elif cost_item == "cost of debt":
             # Absolute cost of debt subsidy is given as percentage point reduction
             subsidy_amount = float(subsidy_amount) / 100

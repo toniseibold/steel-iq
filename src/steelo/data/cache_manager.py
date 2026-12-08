@@ -56,7 +56,7 @@ class CacheMetadata:
 class DataPreparationCache:
     """Manages cached data preparations based on content hashing."""
 
-    CACHE_VERSION = "1.17"  # Bump to invalidate all caches (relative subsidies read as decimal fractions)
+    CACHE_VERSION = "1.18"  # Relative Excel subsidies are percentages, converted to fractions on read.
 
     def __init__(self, cache_root: Optional[Path] = None):
         """Initialize cache manager.
